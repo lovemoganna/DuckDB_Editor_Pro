@@ -412,6 +412,8 @@ export interface ChartSpec {
 }
 
 export interface AnalysisResult {
+  /** True only when an additional combination was actually found. */
+  hasMore?: boolean;
   spec: AnalysisSpec;
   sql: string;
   columns: string[];

@@ -17,7 +17,7 @@ import {useAppStore} from '../../hooks/store/useAppStore';
 const source={id:'query:orders',name:'Orders',catalog:'memory',schema:'main',kind:'query' as const,version:1,sql:'SELECT * FROM orders',fields:[{name:'region',type:'VARCHAR'},{name:'month',type:'VARCHAR'},{name:'amount',type:'DOUBLE'}]};
 const result=(spec:any)=>({spec,sql:'SELECT 1',columns:['region','记录数'],rows:[{region:'North','记录数':2}],chartConfig:{type:'pivot'},executionTimeMs:2,
   chart:{id:'pivot',chartType:'table',title:'Orders',xKey:'region',yKeys:['记录数'],rows:[{region:'North','记录数':2}],pivotTable:{rowKey:'region',colKey:'',valKey:'记录数',rowValues:['North'],colValues:['汇总'],matrix:{North:{汇总:2}},rowTotals:{North:2},colTotals:{汇总:2},grandTotal:2,grandCount:2,aggregation:'sum'}}});
-beforeEach(()=>{vi.clearAllMocks();pivotDrafts.clear();Object.defineProperty(window,'innerWidth',{value:1366,configurable:true});useAppStore.setState({currentDatabase:'memory',dashboardRefreshTrigger:0});api.validate.mockResolvedValue(source);api.run.mockImplementation(async spec=>result(spec));api.read.mockResolvedValue([]);});
+beforeEach(()=>{vi.clearAllMocks();localStorage.clear();pivotDrafts.clear();Object.defineProperty(window,'innerWidth',{value:1366,configurable:true});useAppStore.setState({currentDatabase:'memory',dashboardRefreshTrigger:0});api.validate.mockResolvedValue(source);api.run.mockImplementation(async spec=>result(spec));api.read.mockResolvedValue([]);});
 afterEach(cleanup);
 describe('pivot configuration history',()=>{
   it('undoes and redoes a destructive row/column swap via buttons',async()=>{

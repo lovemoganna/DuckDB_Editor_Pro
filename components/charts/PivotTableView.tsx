@@ -231,7 +231,7 @@ export function PivotTableView({
             onClick={() => downloadPivotCsv(pivotMatrixRows(pivot, rows), '透视交叉表.csv')}
           >
             <Download size={12} />
-            <span>导出 CSV</span>
+            <span>导出矩阵 CSV</span>
           </button>
 
           <span className="text-2xs font-mono text-monokai-comment/80 tabular-nums hidden md:inline">
@@ -239,6 +239,8 @@ export function PivotTableView({
           </span>
         </div>
       </div>
+
+      <p className="px-3 py-1 text-xs text-monokai-comment">矩阵 CSV：按当前查找和排序导出全部已加载行列，受展示组数上限影响；{pivot.totalsScope==='source'?'包含来源行列汇总与来源总计，总计口径不随查找改变。':'包含当前查找范围内的行列汇总和总计。'}</p>
 
       {/* 数据矩阵展示区：完全撑满、原生统一滚动 */}
       <div className="flex-1 min-h-0 overflow-auto custom-scrollbar" onMouseLeave={() => setHoveredCell(null)}>

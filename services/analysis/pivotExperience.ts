@@ -42,7 +42,8 @@ export interface PivotDefinition {
   joinConfig?: PivotJoinConfig;
 }
 
-export const pivotDrafts = new Map<string, {definition: PivotDefinition; analysisId?: string; savedKey?: string;savedAt?:number}>();
+export interface PivotDraft {definition:PivotDefinition;analysisId?:string;savedKey?:string;savedAt?:number;manualApply?:boolean;appliedDefinition?:PivotDefinition;updatedAt?:number}
+export const pivotDrafts = new Map<string, PivotDraft>();
 export const pivotSourceKey = (source: DatasetDefinition) => JSON.stringify([source.catalog,source.schema,source.id,source.sql]);
 export const pivotDefinitionKey = (definition: PivotDefinition) => JSON.stringify(definition);
 /** SQL identity deliberately excludes presentation and session state. */

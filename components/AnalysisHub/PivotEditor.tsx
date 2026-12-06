@@ -11,7 +11,8 @@ import {runAnalysis} from '../../services/analysis/pipeline';
 import type {AnalysisResult, DateTruncGrain, AnalysisAgg,ChartSpec} from '../../services/analysis/types';
 import type {AnalysisRecord} from '../../services/analysisObjects';
 import {classifySemanticType} from '../../services/analysis/semantic';
-import {defaultPivot, loadPivotRecord, listPivotRecords, deletePivotRecord, buildJoinedSource, pivotDefinitionKey, pivotQueryKey, pivotNumericType, pivotDetailSql, pivotDrafts, pivotSourceKey, pivotToSpec, PIVOT_DEFAULT_METRIC, savePivotRecord, validatePivotSource, type PivotDefinition, type PivotJoinConfig, type PivotDimension} from '../../services/analysis/pivotExperience';
+import {defaultPivot, loadPivotRecord, listPivotRecords, deletePivotRecord, buildJoinedSource, pivotDefinitionKey, pivotQueryKey, pivotNumericType, pivotDetailSql, pivotDrafts, pivotSourceKey, pivotToSpec, getPivotRowDimensions, PIVOT_DEFAULT_METRIC, savePivotRecord, validatePivotSource, type PivotDefinition, type PivotJoinConfig, type PivotDimension} from '../../services/analysis/pivotExperience';
+import {restorePivotDraft,retainPivotDraft,discardPivotDraft} from '../../services/analysis/pivotDraftStorage';
 import {mapResultToChartSpec,chartSpecToChartConfig} from '../../services/analysis/chartRegistry';
 import {compileAnalysisSql} from '../../services/analysis/sqlCompiler';
 import {quoteIdent,literalValue} from '../../services/analysis/sqlUtils';
@@ -69,17 +70,21 @@ const GRAINS:{value:DateTruncGrain;label:string}[]=[{value:'day',label:'日'},{v
 
 export function PivotEditor({initial,initialId,initialSavedAt,onInsertSql}:{key?: React.Key; initial:PivotDefinition;initialId?:string;initialSavedAt?:number;onInsertSql?:PivotEntryProps['onInsertSql']}) {
   const draftKey=`${pivotSourceKey(initial.source)}:${initialId || 'draft'}`;
-  const cached=pivotDrafts.get(draftKey);
-  const draft=!initialId || cached?.savedKey===pivotDefinitionKey(initial)?cached:undefined;
+  const [recovery]=useState(()=>restorePivotDraft(draftKey,initial,initialId));
+  const draft=recovery.draft;
+  const [recoveryBlocked,setRecoveryBlocked]=useState(!!recovery.notice);
+  const [draftStored,setDraftStored]=useState(true);
+  const [missingSavedAnalysis,setMissingSavedAnalysis]=useState(false);
+  const checkedDraftIdentity=useRef(false);
   const [definition,setDefinition]=useState<PivotDefinition>(()=>draft?{...draft.definition,source:initial.source}:initial);
-  const [manualApply,setManualApply]=useState(false);
-  const [appliedDefinition,setAppliedDefinition]=useState(definition);
+  const [manualApply,setManualApply]=useState(draft?.manualApply||false);
+  const [appliedDefinition,setAppliedDefinition]=useState(draft?.appliedDefinition||definition);
   const [analysisId,setAnalysisId]=useState(draft?.analysisId || initialId);
   const [savedAt,setSavedAt]=useState(draft?.savedAt ?? initialSavedAt);
   const savedRecord=useRef<AnalysisRecord | undefined>(undefined);
   const [savedKey,setSavedKey]=useState<string|undefined>(draft?.savedKey || (initialId?pivotDefinitionKey(initial):undefined));
   const [savedDefinition,setSavedDefinition]=useState<PivotDefinition>(()=>draft?.savedKey?JSON.parse(draft.savedKey):initial);
-  const [result,setResult]=useState<{key:string;value:AnalysisResult}>();
+  const [result,setResult]=useState<{key:string;value:AnalysisResult;definition:PivotDefinition}>();
   const [error,setError]=useState('');
   const [saving,setSaving]=useState(false);
   const [configOpen,setConfigOpen]=useState(()=>typeof window==='undefined' || window.innerWidth>=768);
@@ -165,15 +170,23 @@ export function PivotEditor({initial,initialId,initialSavedAt,onInsertSql}:{key?
   };
 
   useEffect(()=>{
-    void listPivotRecords().then(setSavedList).catch(()=>setSavedList([]));
+    void listPivotRecords().then(records=>{
+      setSavedList(records);
+      if(!checkedDraftIdentity.current && draft?.analysisId && !initialId){
+        checkedDraftIdentity.current=true;
+        if(!records.some(record=>record.id===draft.analysisId)){setAnalysisId(undefined);setSavedAt(undefined);setSavedKey(undefined);setMissingSavedAnalysis(true);}
+      }
+    }).catch(()=>setSavedList([]));
   },[savedAt,currentDatabase,refresh]);
 
   useEffect(()=>{
-    pivotDrafts.set(draftKey,{definition,analysisId,savedKey,savedAt});
-    // The saved identity and the initial draft both restore the same session edits.
-    if(analysisId)pivotDrafts.set(`${pivotSourceKey(initial.source)}:${analysisId}`,{definition,analysisId,savedKey,savedAt});
+    if(recoveryBlocked)return;
+    const entry={definition,analysisId,savedKey,savedAt,manualApply,appliedDefinition};
+    let retained=retainPivotDraft(draftKey,entry);
+    if(analysisId)retained=retainPivotDraft(`${pivotSourceKey(initial.source)}:${analysisId}`,entry)&&retained;
     while(pivotDrafts.size>40)pivotDrafts.delete(pivotDrafts.keys().next().value!);
-  },[key,analysisId,savedKey,draftKey,savedAt]);
+    setDraftStored(retained);
+  },[key,analysisId,savedKey,draftKey,savedAt,manualApply,appliedDefinition,recoveryBlocked]);
   useEffect(()=>{
     if(!dirty)return;
     const beforeUnload=(event:BeforeUnloadEvent)=>{event.preventDefault();event.returnValue='';};
@@ -197,8 +210,8 @@ export function PivotEditor({initial,initialId,initialSavedAt,onInsertSql}:{key?
           if(request!==serial.current)return;
           if(JSON.stringify(source.fields)!==JSON.stringify(definition.source.fields))setDefinition(previous=>({...previous,source}));
           const compiled=pivotToSpec({...queryDefinition,source});
-          const value=await runAnalysis(compiled,{isCurrent:()=>request===serial.current});
-          if(request===serial.current)setResult({key:requestKey,value});
+          const value=await runAnalysis(compiled,{isCurrent:()=>request===serial.current,probeLimit:true});
+          if(request===serial.current)setResult({key:requestKey,value,definition:structuredClone({...queryDefinition,source})});
         }catch(failure){if(request===serial.current)setError(String((failure as Error).message));}
       })();
     },250);
@@ -258,6 +271,12 @@ export function PivotEditor({initial,initialId,initialSavedAt,onInsertSql}:{key?
     const url=URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8;'}));
     const link=document.createElement('a');link.href=url;link.download='透视结果.csv';link.click();URL.revokeObjectURL(url);
   };
+  const displayedDefinition=ready?definition:(result?.definition||queryDefinition);
+  const displayedRows=getPivotRowDimensions(displayedDefinition);
+  const filterSummary=(value:PivotDefinition)=>[
+    ...value.filters.map(filter=>`${filter.column} ${{is_null:'为空',not_null:'非空',contains:'包含'}[filter.op]||filter.op} ${['is_null','not_null'].includes(filter.op)?'':filter.value}`.trim()),
+    ...(value.unit?[`计量资产 = ${value.unit}`]:[]),
+  ].join('；')||'无追加筛选（来源查询条件仍生效）';
   const rowDims: PivotDimension[] = definition.rows && definition.rows.length > 1
     ? definition.rows
     : (definition.row ? [definition.row] : (definition.rows && definition.rows.length ? definition.rows : []));
@@ -531,15 +550,19 @@ export function PivotEditor({initial,initialId,initialSavedAt,onInsertSql}:{key?
         )}<span role="status">{saving?'正在保存…':dirty?'未保存 · 会话草稿':'已保存'}</span>
         {dirty && <button className={`${AH.btnGhost} max-sm:hidden`} onClick={()=>commit(savedDefinition)}>放弃本次修改</button>}
       </div>
+      {missingSavedAnalysis&&<p role="status" className="text-monokai-orange">已恢复配置草稿，原保存记录已不存在；再次保存将创建新的分析。</p>}
+      {recoveryBlocked?<p role="status" className="text-monokai-orange">{recovery.notice}<button type="button" className={AH.btnGhost} onClick={()=>{if(discardPivotDraft(draftKey))setRecoveryBlocked(false);else toastService.error('无法更新草稿存储，请检查浏览器存储状态');}}>使用当前配置重新保留草稿</button></p>:<p role="status" className={draftStored?'text-monokai-comment':'text-monokai-orange'}>{draftStored?'透视草稿已保留在此浏览器；正式保存分析与源数据文件需分别处理。':'透视草稿暂未保留，当前配置仍在会话中。'}{!draftStored&&<button type="button" className={AH.btnGhost} onClick={()=>setDraftStored(retainPivotDraft(draftKey,{definition,analysisId,savedKey,savedAt,manualApply,appliedDefinition}))}>重试保留草稿</button>}</p>}
+      <div className="text-xs text-monokai-comment space-y-1" aria-label="透视筛选摘要"><p>{result?'当前结果筛选':'将应用筛选'}：{filterSummary(displayedDefinition)}</p>{(!ready&&queryKey!==pivotQueryKey(displayedDefinition))&&<p className="text-monokai-orange">{unapplied?'待应用筛选':'正在计算的筛选'}：{filterSummary(definition)}</p>}</div>
       {publishError && <p role="alert" className="text-monokai-orange">{publishError}<button className={AH.btnGhost} disabled={saving || !scopeValid} onClick={()=>void retryPublish()}>重试加入首页</button></p>}
       <details className="text-monokai-comment"><summary className="cursor-pointer">来源范围与已继承条件{definition.source.catalog==='memory'?' · 临时内存库':''}</summary>{definition.source.catalog==='memory' && <p>临时内存库中的分析不会长期保留，请切换持久库后保存。</p>}<p className="py-2">在完整来源查询上聚合，追加筛选与来源条件同时生效。查询中的 LIMIT 也属于来源范围。</p><pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all">{definition.source.sql}</pre>{dirty && <button className={`${AH.btnGhost} sm:hidden`} onClick={()=>commit(savedDefinition)}>放弃本次修改</button>}</details>
       <div className="pivot-toolbar flex flex-wrap items-center gap-2">
         <button className={AH.btnGhost} aria-expanded={configOpen} aria-controls="pivot-configuration" onClick={()=>setConfigOpen(!configOpen)}><SlidersHorizontal size={14}/>{configOpen?'收起配置':'配置透视表'}</button>
         {manualApply && <button className={AH.btnPrimary} disabled={!unapplied} onClick={()=>setAppliedDefinition(definition)}>应用配置</button>}
         <div role="group" aria-label="透视结果展示方式" className={AH.segmentTrack}>{(['table','chart'] as const).map(view=><button key={view} aria-pressed={definition.view===view} className={definition.view===view?AH.segmentItemActive:AH.segmentItem} onClick={()=>update({view})}>{view==='table'?<Table2 size={14}/>:<BarChart3 size={14}/>} {view==='table'?'透视表':'图表'}</button>)}</div>
-        <button className={AH.btnGhost} disabled={!ready} onClick={exportCsv} title="导出已加载组合的聚合长表，包含查找隐藏项，不含来源总计"><Download size={14}/>导出长表 CSV</button>
-        <span className="text-monokai-comment max-sm:hidden">{definition.limit?`展示前 ${definition.limit} 个行列组合`:'展示全部行列组合'} · 总计按全部符合条件的来源计算</span>
+        <button className={AH.btnGhost} disabled={!ready} onClick={exportCsv} aria-describedby="pivot-long-export-scope" title="导出已加载组合的聚合长表，包含查找隐藏项，不含来源总计"><Download size={14}/>导出长表 CSV</button>
+        <span className="text-monokai-comment max-sm:hidden">{displayedDefinition.limit?`展示前 ${displayedDefinition.limit} 个行列组合`:'展示全部行列组合'} · 总计按全部符合条件的来源计算</span>
       </div>
+      <p id="pivot-long-export-scope" className="text-xs text-monokai-comment">长表 CSV：导出当前已加载的行列组合，受展示组数上限影响；包含矩阵查找隐藏项，不含来源总计。</p>
     </div>
     <div className="pivot-body flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
       {configOpen && <aside id="pivot-configuration" aria-label="透视配置" className="pivot-config shrink-0 overflow-auto border-b border-monokai-border p-3 space-y-2 custom-scrollbar">
@@ -626,21 +649,21 @@ export function PivotEditor({initial,initialId,initialSavedAt,onInsertSql}:{key?
           {error && <div className="shrink-0 max-h-40 overflow-auto"><AnalysisErrorState title="透视计算失败" message={/Error:|LINE \d/i.test(error)?'无法执行当前配置，请检查来源字段、字段类型和筛选条件。':error} onRetry={()=>setRetry(value=>value+1)}/>{/Error:|LINE \d/i.test(error) && <details><summary>查看技术详情</summary><pre className="whitespace-pre-wrap break-all">{error}</pre></details>}</div>}
           {!ready && !error && <div role="status" className="shrink-0 py-2 text-monokai-comment">{unapplied?'有未应用配置，请点击「应用配置」；当前结果保持原口径。':result?'正在更新，当前显示上次结果；更新完成后可查看明细和保存。':'正在计算当前配置…'}</div>}
           {result && <>
-            {(definition.joinConfig?.fanOutRisk || joinRisk) && (
+            {(displayedDefinition.joinConfig?.fanOutRisk || (ready && joinRisk)) && (
               <div role="alert" className="mb-2 p-2.5 rounded bg-monokai-orange/15 border border-monokai-orange/40 text-monokai-orange text-xs flex items-center gap-2">
                 <AlertTriangle size={16} className="shrink-0"/>
                 <span>从表关联键非唯一，存在 1:N 膨胀风险；求和指标可能会被重复放大计算，建议核实业务关联或使用「去重计数」。</span>
               </div>
             )}
-            {definition.limit > 0 && result.value.rows.length >= definition.limit && (
+            {result.value.hasMore && (
               <div className="mb-2 p-2 rounded bg-monokai-surface/60 border border-monokai-border text-xs text-monokai-comment flex items-center justify-between">
-                <span>注意：当前结果已按排序规则截断至前 {definition.limit} 个行列组合；矩阵行/列/来源总计均按符合条件的全部底层来源计算。</span>
+                <span>注意：当前结果已按排序规则截断至前 {displayedDefinition.limit} 个行列组合；矩阵行/列/来源总计均按符合条件的全部底层来源计算。</span>
                 <button type="button" className="text-monokai-accent hover:underline ml-2" onClick={()=>update({limit:0})}>查看全部</button>
               </div>
             )}
             {/* 业务语义导读条：让没有分析经验的用户一眼看懂当前透视表在表达什么 */}
-            <div className="pivot-result-summary flex shrink-0 flex-wrap items-center justify-between gap-2 pb-2 text-monokai-comment"><span>{rowDims.length?rowDims.map(r=>r.column).join(" / "):'全部记录'}{definition.column ? ` × ${definition.column.column}` : ""} · {definition.metrics[definition.visibleMetric]?.alias || PIVOT_DEFAULT_METRIC.alias}</span><span>{result.value.rows.length} 组 · {result.value.executionTimeMs} ms · 点击数值查看明细</span></div>
-            {result.value.rows.length===0?<AnalysisEmptyHint message="当前条件没有数据，请调整追加筛选或检查来源范围。"/>:<>
+            <div className="pivot-result-summary flex shrink-0 flex-wrap items-center justify-between gap-2 pb-2 text-monokai-comment"><span>{displayedRows.length?displayedRows.map(r=>r.column).join(" / "):'全部记录'}{displayedDefinition.column ? ` × ${displayedDefinition.column.column}` : ""} · {displayedDefinition.metrics[displayedDefinition.visibleMetric]?.alias || PIVOT_DEFAULT_METRIC.alias}</span><span>{result.value.rows.length} 组 · {result.value.executionTimeMs} ms · 点击数值查看明细</span></div>
+            {result.value.rows.length===0?<AnalysisEmptyHint message={ready?'当前条件没有数据，请调整追加筛选或检查来源范围。':'上次生效条件没有数据；当前配置的结果尚未更新。'}/>:<>
               <div className={`flex-1 min-h-0 ${definition.view==='table'?'':'hidden'}`}>{tableChart?.pivotTable && <PivotTableView spec={tableChart} disabled={!ready} onCell={(row,column)=>{if(ready)setDetail({row,column,page:0,spec:result.value.spec});}}/>}</div>
               {definition.view==='chart' && chart && <div className="flex-1 min-h-0 overflow-auto"><p className="text-monokai-comment">图形坐标使用近似数值；精确值请查看透视表或导出聚合长表。</p><AnalysisChartRenderer chartSpec={chart} height={360}/></div>}
             </>}

@@ -18,7 +18,7 @@ import {useAppStore} from '../../hooks/store/useAppStore';
 const source={id:'query:orders',name:'Orders',catalog:'memory',schema:'main',kind:'query' as const,version:1,sql:'SELECT * FROM orders',fields:[{name:'region',type:'VARCHAR'},{name:'month',type:'VARCHAR'},{name:'amount',type:'DOUBLE'}]};
 function result(spec:any){return {spec,sql:'SELECT 1',columns:['region','记录数'],rows:[{region:'North','记录数':2}],chartConfig:{type:'pivot'},executionTimeMs:2,
   chart:{id:'pivot',chartType:'table',title:'Orders',xKey:'region',yKeys:['记录数'],rows:[{region:'North','记录数':2}],pivotTable:{rowKey:'region',colKey:'',valKey:'记录数',rowValues:['North'],colValues:['汇总'],matrix:{North:{汇总:2}},rowTotals:{North:2},colTotals:{汇总:2},grandTotal:2,grandCount:2,aggregation:'sum'}}};}
-beforeEach(()=>{vi.clearAllMocks();pivotDrafts.clear();Object.defineProperty(window,'innerWidth',{value:1366,configurable:true});useAppStore.setState({currentDatabase:'memory',dashboardRefreshTrigger:0});api.inherited.mockReturnValue({pending:false,dataset:source,source:'query'});api.validate.mockResolvedValue(source);api.run.mockImplementation(async spec=>result(spec));api.home.mockResolvedValue({databaseName:'memory',items:[]});api.save.mockResolvedValue({id:'analysis:1'});});
+beforeEach(()=>{vi.clearAllMocks();localStorage.clear();pivotDrafts.clear();Object.defineProperty(window,'innerWidth',{value:1366,configurable:true});useAppStore.setState({currentDatabase:'memory',dashboardRefreshTrigger:0});api.inherited.mockReturnValue({pending:false,dataset:source,source:'query'});api.validate.mockResolvedValue(source);api.run.mockImplementation(async spec=>result(spec));api.home.mockResolvedValue({databaseName:'memory',items:[]});api.save.mockResolvedValue({id:'analysis:1'});});
 afterEach(cleanup);
 describe('pivot editor continuity',()=>{
   it('searches the restored asset instead of losing it outside the first candidate page',async()=>{
@@ -131,4 +131,29 @@ it('changes null placeholders without recalculating the source query',async()=>{
   await waitFor(()=>expect(screen.getByLabelText('空单元格显示')).toHaveValue('zero'));
   expect(api.run).toHaveBeenCalledTimes(count);
   expect(screen.getByRole('button',{name:'保存分析'})).toBeEnabled();
+});
+
+describe('result meaning and recovery',()=>{
+ it('keeps old dimension labels while new results are pending',async()=>{
+  render(<PivotEditor initial={defaultPivot(source)}/>);await waitFor(()=>expect(screen.getByRole('button',{name:'保存分析'})).toBeEnabled());
+  let finish!:(value:any)=>void;api.run.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+  fireEvent.change(screen.getByLabelText('行'),{target:{value:'month'}});await waitFor(()=>expect(api.run).toHaveBeenCalledTimes(2));
+  expect(document.querySelector('.pivot-result-summary')?.textContent).toContain('region · 记录数');expect(document.querySelector('.pivot-result-summary')?.textContent).not.toContain('month ·');
+  const spec=api.run.mock.calls[1][0];finish({...result(spec),columns:['month','记录数'],rows:[{month:'Jan','记录数':2}]});
+  await waitFor(()=>expect(document.querySelector('.pivot-result-summary')?.textContent).toContain('month · 记录数'));
+ });
+ it('shows pending filters separately from the filters applied to the displayed result',async()=>{
+  render(<PivotEditor initial={defaultPivot(source)}/>);await waitFor(()=>expect(screen.getByRole('button',{name:'保存分析'})).toBeEnabled());
+  fireEvent.click(screen.getByLabelText('修改后手动应用'));fireEvent.click(screen.getByRole('button',{name:'添加筛选'}));fireEvent.change(screen.getByLabelText('筛选 1 值'),{target:{value:'North'}});
+  expect(screen.getByText('当前结果筛选：无追加筛选（来源查询条件仍生效）')).toBeTruthy();expect(screen.getByText('待应用筛选：region = North')).toBeTruthy();
+  expect(screen.getByText(/长表 CSV：/)).toBeTruthy();expect(screen.getByText(/矩阵 CSV：/)).toBeTruthy();
+ });
+ it('does not claim truncation when the returned count equals the limit without another row',async()=>{
+  api.run.mockImplementation(async spec=>({...result(spec),hasMore:false}));render(<PivotEditor initial={{...defaultPivot(source),limit:1}}/>);
+  await waitFor(()=>expect(screen.getByRole('button',{name:'保存分析'})).toBeEnabled());expect(screen.queryByText(/当前结果已按排序规则截断/)).toBeNull();
+ });
+ it('restores a locally retained pivot after the session cache is cleared',async()=>{
+  const view=render(<PivotEditor initial={defaultPivot(source)}/>);fireEvent.change(screen.getByLabelText('分析名称'),{target:{value:'Refresh recovery'}});view.unmount();pivotDrafts.clear();
+  render(<PivotEditor initial={defaultPivot(source)}/>);expect(screen.getByLabelText('分析名称')).toHaveValue('Refresh recovery');await waitFor(()=>expect(api.run).toHaveBeenCalled());
+ });
 });
