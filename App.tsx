@@ -3,6 +3,7 @@ import React, { useEffect, useCallback, useState, useRef } from 'react';
 import { AlertTriangle, X, ChevronRight } from 'lucide-react';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { duckDBService, type DuckDBRuntimeInfo } from './services/duckdbService';
+import { trackWorkspaceVisits } from './services/workspaceRecents';
 import { multiTabCoordinator } from './services/multiTabCoordinator';
 import { dbService } from './services/dbService';
 import { useWorkflowStore } from './services/dataflow/workflowStore';
@@ -137,6 +138,10 @@ const AppContent: React.FC = () => {
       ? duckDBService.getRuntimeInfo()
       : { persistent: false, isLegacy: false, ready: false, version: '1.33.1', persistenceError: null }
   ));
+  useEffect(() => {
+    if (!runtimeInfo.ready) return;
+    return trackWorkspaceVisits(() => duckDBService.getCurrentCatalogAndSchema());
+  }, [runtimeInfo.ready]);
   const [activeDatabasePersistent, setActiveDatabasePersistent] = useState<boolean | null>(null);
   useEffect(() => {
     let active = true;
@@ -1451,7 +1456,7 @@ const AppContent: React.FC = () => {
       </main>
 
       {/* Full-width Bottom Status Bar matching 00-reference.png */}
-      <StudioBottomBar
+      <StudioBottomBar compact={activeTab===Tab.DASHBOARD}
         runtimeInfo={analysisRuntimeInfo}
         onRefresh={() => {
           void refreshTables();

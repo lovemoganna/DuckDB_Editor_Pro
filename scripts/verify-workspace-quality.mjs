@@ -41,19 +41,52 @@ try {
       await geometry();
       await screenshot(`welcome-${theme}-${width}`);
     }
-    const contrast = await page.locator('.welcome-description').evaluate(element => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.locator('.workspace-resource-sidebar').waitFor();
+    const themeCheck = await page.locator('.welcome-description').evaluate(element => {
       const canvas = document.createElement('canvas'); const ctx = canvas.getContext('2d');
       const rgb = color => { ctx.fillStyle = color; ctx.fillRect(0, 0, 1, 1); return Array.from(ctx.getImageData(0, 0, 1, 1).data).slice(0, 3); };
       const luminance = channels => channels.map(c => c / 255).map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4).reduce((total, c, i) => total + c * [.2126, .7152, .0722][i], 0);
-      const color = getComputedStyle(element).color;
-      const bg = getComputedStyle(document.documentElement).getPropertyValue('--monokai-bg').trim();
-      const values = [luminance(rgb(color)), luminance(rgb(bg))].sort((a, b) => b - a);
-      return (values[0] + .05) / (values[1] + .05);
+      const theme = getComputedStyle(document.documentElement);
+      const palette = [
+        ['.analysis-home', 'backgroundColor', '--monokai-bg'],
+        ['.workspace-resource-sidebar', 'backgroundColor', '--monokai-sidebar'],
+        ['.workspace-welcome-import', 'backgroundColor', '--monokai-accent'],
+        ['.workspace-welcome-import', 'color', '--monokai-on-accent'],
+        ['.workspace-welcome-query', 'color', '--monokai-accent'],
+      ];
+      const mismatches = palette.filter(([selector, property, token]) => {
+        const actual = getComputedStyle(document.querySelector(selector))[property];
+        return rgb(actual).join() !== rgb(theme.getPropertyValue(token).trim()).join();
+      });
+      const contrast = (fg, bg) => {
+        const [high, low] = [luminance(rgb(fg)), luminance(rgb(bg))].sort((a, b) => b - a);
+        return (high + .05) / (low + .05);
+      };
+      const button = getComputedStyle(document.querySelector('.workspace-welcome-import'));
+      const bg = getComputedStyle(element.closest('.analysis-home')).backgroundColor;
+      return { contrast: contrast(getComputedStyle(element).color, bg), buttonContrast: contrast(button.color, button.backgroundColor), mismatches };
     });
-    assert.ok(contrast >= 4.5, `body contrast ${contrast}`);
-    pass(`${theme}: six viewport layouts and body contrast ${contrast.toFixed(2)}:1`);
+    assert.deepEqual(themeCheck.mismatches, [], `${theme} homepage colors must match the active Monokai palette`);
+    assert.ok(themeCheck.contrast >= 4.5, `body contrast ${themeCheck.contrast}`);
+    assert.ok(themeCheck.buttonContrast >= 4.5, `import button contrast ${themeCheck.buttonContrast}`);
+    pass(`${theme}: Monokai palette, six viewport layouts and body contrast ${themeCheck.contrast.toFixed(2)}:1`);
   }
   await page.setViewportSize({ width: 1440, height: 1000 });
+  const display = await context.newCDPSession(page);
+  await display.send('Emulation.setDeviceMetricsOverride', {
+    width: 1152, height: 800, deviceScaleFactor: 1.25, mobile: false, screenWidth: 1440, screenHeight: 1000,
+  });
+  assert.ok(await page.evaluate(() => innerWidth === 1152 && devicePixelRatio === 1.25 && document.documentElement.scrollWidth <= innerWidth));
+  for (const name of ['资源', '导入数据', '新建查询']) {
+    const bounds = await page.getByRole('button', { name, exact: true }).boundingBox();
+    assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 1152 && bounds.y + bounds.height <= 800);
+  }
+  await screenshot('welcome-125pct-display');
+  await display.send('Emulation.clearDeviceMetricsOverride');
+  await display.detach();
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  pass('125% equivalent display keeps primary homepage actions in view');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   assert.equal(await page.locator('.workspace-welcome').evaluate(el => getComputedStyle(el).animationName), 'none');
   pass('reduced motion disables welcome entrance');
@@ -62,6 +95,19 @@ try {
   await screenshot('import-entry');
   await page.getByRole('button', { name: '取消', exact: true }).click();
   await page.locator('.workspace-welcome').waitFor();
+  const droppedFile = await page.evaluateHandle(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['id,label\n1,homepage_preview_value\n'], 'homepage-qa.csv', { type: 'text/csv' }));
+    return transfer;
+  });
+  const dropZone = page.locator('.workspace-welcome-drop');
+  await dropZone.dispatchEvent('dragover', { dataTransfer: droppedFile });
+  await dropZone.dispatchEvent('drop', { dataTransfer: droppedFile });
+  await droppedFile.dispose();
+  await page.getByText('homepage_preview_value', { exact: true }).first().waitFor();
+  await page.getByRole('button', { name: '取消', exact: true }).click();
+  await page.locator('.workspace-welcome').waitFor();
+  pass('homepage drop zone opens the existing CSV preview');
   await page.getByRole('button', { name: '打开数据库管理', exact: true }).click();
   await page.getByRole('dialog').waitFor();
   await screenshot('database-entry');
@@ -70,28 +116,104 @@ try {
   await page.getByRole('button', { name: '新建查询', exact: true }).click();
   await page.getByRole('toolbar', { name: 'SQL 工作区工具栏' }).waitFor();
   assert.ok(await page.getByTitle('编辑器字号 13px').count());
-  await page.getByRole('textbox', {name:'SQL 查询编辑器',exact:true}).waitFor();
+  const editor = page.getByRole('textbox', {name:'SQL 查询编辑器',exact:true});
+  await editor.waitFor();
+  const dataPanel = page.getByRole('button', { name: '数据源', exact: true });
+  const inspectorPanel = page.getByRole('button', { name: '检查器', exact: true });
+  await dataPanel.click();
+  assert.equal(await dataPanel.getAttribute('aria-expanded'), 'false');
+  await page.keyboard.press('Control+b');
+  assert.equal(await dataPanel.getAttribute('aria-expanded'), 'true');
+  await page.setViewportSize({ width: 768, height: 900 });
+  await inspectorPanel.click();
+  await page.getByRole('dialog', { name: '检查器', exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog', { name: '检查器', exact: true }).waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => document.activeElement?.textContent === '检查器');
+  await inspectorPanel.click();
+  await page.getByRole('dialog', { name: '检查器', exact: true }).waitFor();
+  await page.mouse.click(16, 650);
+  await page.getByRole('dialog', { name: '检查器', exact: true }).waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  assert.equal(await dataPanel.getAttribute('aria-expanded'), 'true');
+  pass('SQL panel controls and keyboard focus survive drawer and desktop transitions');
+
+  await editor.fill('SELECT list_transform([1, 2], lambda x: x + 1), struct_pack(a := 1), 1::UHUGEINT, r.range AS "list_transform" -- list_transform\nFROM range(2) AS r ASOF JOIN range(3) AS t ON r.range >= t.range;');
+  await page.locator('.cm-duckdb-function').filter({ hasText: /^list_transform$/ }).waitFor();
+  await page.locator('.cm-duckdb-function').filter({ hasText: /^struct_pack$/ }).waitFor();
+  await page.locator('.cm-duckdb-type').filter({ hasText: /^UHUGEINT$/ }).waitFor();
+  await page.locator('.cm-duckdb-keyword').filter({ hasText: /^ASOF$/ }).waitFor();
+  await screenshot('sql-duckdb-highlighting');
+  await editor.fill('SELECT list_trans');
+  await editor.press('Control+End');
+  await editor.press('Control+Space');
+  await page.getByRole('option').filter({ hasText: /list_transform/ }).first().waitFor();
+  await editor.press('Escape');
+  await editor.fill('SELECT 1::UHUG');
+  await editor.press('Control+End');
+  await editor.press('Control+Space');
+  await page.getByRole('option').filter({ hasText: /UHUGEINT/ }).first().waitFor();
+  await screenshot('sql-duckdb-completion');
+  await editor.press('Escape');
+  await editor.fill('SELECT 42 AS homepage_draft');
+  if (process.env.QUALITY_STATIC_ONLY !== '1') {
+    const nativeRows = await page.evaluate(async prefix => {
+      const { duckDBService } = await import(`${prefix}services/duckdbService.ts`);
+      const native = [
+        `SELECT list_transform([1,2], lambda x: x + 1) AS result,
+          struct_pack(key := 1::UHUGEINT, history := [1,2])::STRUCT(key UHUGEINT, history INTEGER[]) AS sample,
+          CAST('2000-01-01' AS TIMESTAMP_NS) AS stamp FROM range(2) QUALIFY row_number() OVER () = 1`,
+        `FROM (VALUES (3)) l(t) ASOF JOIN (VALUES (1), (2)) r(t) ON l.t >= r.t SELECT r.t AS matched`,
+        `PIVOT (SELECT 'temperature' AS measure, 21 AS value) ON measure USING sum(value)`,
+        `UNPIVOT (SELECT 1 AS temperature, 2 AS humidity) ON temperature, humidity INTO NAME measure VALUE reading`,
+      ];
+      const counts = [];
+      for (const sql of native) counts.push((await duckDBService.query(sql)).length);
+      return counts;
+    }, new URL(base).pathname);
+    assert.deepEqual(nativeRows, [1, 1, 1, 2]);
+  }
+  pass('actual CodeMirror highlights and completes DuckDB functions and types');
   const splitter = page.getByRole('separator', {name:'调整 SQL 编辑器与结果区域高度'});
   await splitter.focus(); await splitter.press('ArrowDown');
   assert.equal(await splitter.getAttribute('aria-valuenow'), '45');
   await splitter.press('Enter'); assert.equal(await splitter.getAttribute('aria-valuenow'), '50');
   await screenshot('sql-readable-default');
   await home();
+  await page.getByRole('button', { name: /继续编辑.*查询/ }).first().click();
+  await editor.getByText(/homepage_draft/).waitFor();
+  await editor.fill('');
+  await home();
   await page.locator('.workspace-welcome').waitFor();
-  pass('import, database management and fresh SQL entry use real workflows');
+  pass('import, database management, fresh SQL and saved drafts use real workflows');
 
   const switcher = page.getByTitle('切换待分析数据库 / Schema');
+  const resources = page.getByRole('button', { name: '资源', exact: true });
+  await resources.press('Space');
+  assert.equal(await resources.getAttribute('aria-expanded'), 'false');
+  await switcher.waitFor({ state: 'hidden' });
+  await page.reload({ waitUntil: 'commit' });
+  await resources.waitFor({ timeout: 120000 });
+  assert.equal(await resources.getAttribute('aria-expanded'), 'false');
+  await resources.press('Enter');
+  await switcher.waitFor();
   await switcher.focus(); await switcher.press('ArrowDown');
   await page.getByRole('listbox', { name: '切换分析范围' }).waitFor();
-  assert.equal(await page.evaluate(() => document.activeElement.getAttribute('role')), 'option');
+  await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'option');
   await page.keyboard.press('End'); await page.keyboard.press('Home'); await page.keyboard.press('Escape');
   assert.ok(await switcher.evaluate(el => document.activeElement === el));
   await page.setViewportSize({ width: 375, height: 812 });
+  await resources.click();
+  await page.getByRole('dialog', { name: '资源', exact: true }).waitFor();
   await switcher.click();
   const rect = await page.getByRole('listbox').evaluate(el => el.parentElement.getBoundingClientRect().toJSON());
   assert.ok(rect.x >= 0 && rect.right <= 375 && rect.bottom <= 812);
   await screenshot('switcher-mobile');
   await page.keyboard.press('Escape');
+  await page.getByRole('listbox', { name: '切换分析范围' }).waitFor({ state: 'hidden' });
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog', { name: '资源', exact: true }).waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => document.activeElement?.textContent === '资源');
   pass('switcher keyboard navigation, Escape focus return and mobile popup bounds');
   await page.setViewportSize({ width: 1440, height: 1000 });
   if (process.env.QUALITY_STATIC_ONLY === '1') {

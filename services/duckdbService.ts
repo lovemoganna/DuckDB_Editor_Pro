@@ -880,6 +880,7 @@ class DuckDBService {
           await this.readConn.query(`USE ${MEMORY_DATABASE_NAME}`);
         }
         const result = await this.conn.query(executableStmt);
+        if (/^LOAD\b/i.test(statementHead)) this.dispatchExtensionLoaded();
         if (/^(?:BEGIN|START\s+TRANSACTION)\b/i.test(statementHead)) this.sqlTransactionOpen = true;
         if (/^(?:COMMIT|ROLLBACK)\b/i.test(statementHead)) this.sqlTransactionOpen = false;
         if (/^(?:CREATE|DROP|ALTER|COPY|IMPORT|INSERT|UPDATE|DELETE|TRUNCATE|MERGE|COMMIT)\b/i.test(statementHead)) dataChanged = true;
@@ -1401,6 +1402,10 @@ class DuckDBService {
       return;
     }
     await this.query(`INSTALL '${name}'; LOAD '${name}';`);
+  }
+
+  private dispatchExtensionLoaded(): void {
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('duckdb-extension-loaded'));
   }
 
   async registerFileHandle(name: string, file: File): Promise<void> {
@@ -3963,6 +3968,7 @@ class DuckDBService {
             if (detach && detach[1] !== MEMORY_DATABASE_NAME && detach[1] !== DEFAULT_SESSION_HUB_ALIAS) await connection.query(`CHECKPOINT ${quoteIdent(detach[1])}`);
             if (detach && this.readConn && this.readConn !== connection) await this.readConn.query(`USE ${MEMORY_DATABASE_NAME}`);
             const arrowTable = await connection.query(executable);
+            if (head === 'LOAD') this.dispatchExtensionLoaded();
             if (['BEGIN','START'].includes(head)) this.sqlTransactionOpen = true;
             if (['COMMIT','ROLLBACK','ABORT'].includes(head)) this.sqlTransactionOpen = false;
             if (detach) await this.releaseOpfsAttachHandles(detach[1]);
@@ -3997,6 +4003,7 @@ class DuckDBService {
         const result = await this.conn!.query(sql);
         const statements = splitSqlStatements(sql).map((statement) => statement.replace(/^\s*(?:(?:--[^\n]*\n)|(?:\/\*[\s\S]*?\*\/))*/g, '').trim());
         for (const statement of statements) {
+          if (/^LOAD\b/i.test(statement)) this.dispatchExtensionLoaded();
           if (/^(?:BEGIN|START\s+TRANSACTION)\b/i.test(statement)) this.sqlTransactionOpen = true;
           if (/^(?:COMMIT|ROLLBACK)\b/i.test(statement)) this.sqlTransactionOpen = false;
         }

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Tab, QueryHistoryItem, Dashboard } from '../../../types';
-import { type DuckDBRuntimeInfo } from '../../../services/duckdbService';
+import { duckDBService, type DuckDBRuntimeInfo } from '../../../services/duckdbService';
 import {
   type TableItemDetail,
   type RecentQueryDisplayItem,
@@ -17,7 +17,13 @@ import { useAppStore } from '../../../hooks/store/useAppStore';
 import { useAnalysisWorkspace } from '../../../hooks/store/useAnalysisWorkspace';
 import { useDataInspection } from '../../../hooks/store/useDataInspection';
 import { toastService } from '../../../services/toastService';
+import {activateDraftTab} from '../../../services/workbench/draftWorkspace';
+import { WorkspaceResume } from '../Home/WorkspaceResume';
+import { openAnalysis } from '../../../hooks/store/useAnalysisWorkspace';
+import { WorkspaceDatabaseManagement, WorkspaceSidebar } from '../Home/WorkspaceSidebar';
 import { WorkspaceWelcome } from '../Home/WorkspaceWelcome';
+import { WorkspacePanelToggle, WorkspaceSidePanel } from '../../ui/WorkspaceSidePanel';
+import { useWorkspacePanels } from '../../../hooks/useWorkspacePanels';
 
 export interface DataIdeMissionControlProps {
   dataLoading?: boolean;
@@ -52,7 +58,7 @@ export interface DataIdeMissionControlProps {
   onOpenExport?: () => void;
   onRefresh: () => void;
   analysisContexts?: Array<{ id: string; label: string; kind: 'schema' | 'database' | 'project'; isCurrent: boolean }>;
-  onSwitchAnalysisContext?: (target: { id: string; kind: 'schema' | 'database' | 'project' }) => void;
+  onSwitchAnalysisContext?: (target: { id: string; kind: 'schema' | 'database' | 'project' }) => void | Promise<void>;
   isRefreshing?: boolean;
   onShrinkMemory?: () => void;
 }
@@ -66,6 +72,7 @@ export const DataIdeMissionControl: React.FC<DataIdeMissionControlProps> = ({
   dataError = '',
   tables = [],
   queries = [],
+  allHistoryItems = [],
   metrics,
   runtimeInfo,
   homeDashboard = null,
@@ -167,19 +174,54 @@ export const DataIdeMissionControl: React.FC<DataIdeMissionControlProps> = ({
   const inspectionProblem = checked.find(report => ['issues', 'failed', 'unavailable'].includes(report.status));
   // Refreshing metadata must not unmount the last available analysis workspace.
   const hasData = tables.some(table => table.rowCount > 0) || unavailable.length > 0 || Boolean(homeDashboard?.items.length);
+  const showWelcome = !loading && !hasData && !dataError && !homeBoardError;
+  const panels = useWorkspacePanels('home', 900);
+  const resourceId = 'home-resource-panel';
+  const closeResources = () => panels.setOpen('left', false);
+  const openDatabaseManagement = () => {
+    if (panels.compact) panels.setOpen('left', false, false);
+    window.dispatchEvent(new CustomEvent('open-project-manager-modal'));
+  };
+  const restoreQueryScope = async (schema?: string): Promise<boolean> => {
+    try {
+      let actual = await duckDBService.getCurrentCatalogAndSchema();
+      if (actual.catalog !== currentDatabase) throw new Error('数据库已切换');
+      if (schema && actual.schema !== schema) {
+        await onSwitchAnalysisContext?.({kind:'schema',id:schema});
+        actual = await duckDBService.getCurrentCatalogAndSchema();
+      }
+      if (actual.catalog !== currentDatabase || (schema && actual.schema !== schema)) throw new Error('Schema 未恢复');
+      return true;
+    } catch {
+      toastService.warning('查询环境未能恢复，请先核对分析范围');
+      return false;
+    }
+  };
+
   return (
-    <div className="analysis-home flex flex-col w-full gap-3 font-sans text-xs pb-4">
-      <HomeHeader
+    <div className={`analysis-home workspace-shell w-full font-sans${panels.open.left && !panels.compact ? ' workspace-shell-with-resources' : ''}`}>
+      <WorkspaceSidePanel id={resourceId} label="资源" side="left" open={panels.open.left} compact={panels.compact} onClose={closeResources}
+        className="min-w-0" drawerActions={<WorkspaceDatabaseManagement onClick={openDatabaseManagement} />}>
+        <WorkspaceSidebar catalog={currentDatabase} schema={metrics.schemaName||'main'} tables={contextMismatch?[]:tables} contexts={analysisContexts} busy={loading||isRefreshing} error={dataError}
+        scopeControl={<HomeHeader compact metrics={contextMismatch?{...metrics,databaseName:currentDatabase}:metrics} analysisContexts={analysisContexts} onSwitchAnalysisContext={onSwitchAnalysisContext} onNavigate={onNavigate} isRefreshing={isRefreshing}/>}
+        onManage={panels.compact ? undefined : openDatabaseManagement} onRetry={onRefresh}
+        onTable={name=>{onSelectTable?.(name);onNavigate(Tab.DATA);}} onSchema={id=>void onSwitchAnalysisContext?.({kind:'schema',id})}/>
+      </WorkspaceSidePanel>
+      <div className="workspace-home-main">
+
+      <HomeHeader scopeInSidebar
         metrics={contextMismatch ? {...metrics,databaseName:currentDatabase,formattedTotalRows:'未知'} : metrics}
         tables={contextMismatch ? [] : tables}
         runtimeInfo={runtimeInfo}
         analysisContexts={analysisContexts}
         onSwitchAnalysisContext={onSwitchAnalysisContext}
         onNavigate={onNavigate}
-        onOpenImport={hasData && !contextMismatch ? onOpenImport : undefined}
+        onOpenImport={contextMismatch || showWelcome ? undefined : onOpenImport}
+        onNewQuery={showWelcome ? undefined : handleNewQuery}
         onGenerateChart={handleGenerateChart}
         onContinueAnalysis={handleContinueAnalysis}
         onRefresh={onRefresh}
+        panelControl={<WorkspacePanelToggle ref={panels.leftTrigger} id={resourceId} label="资源" side="left" open={panels.open.left} onClick={() => panels.setOpen('left', !panels.open.left)} />}
         isRefreshing={isRefreshing}
       />
 
@@ -196,9 +238,24 @@ export const DataIdeMissionControl: React.FC<DataIdeMissionControlProps> = ({
           </div>}
         </div>
       )}
-      {!loading && !hasData && !dataError && !homeBoardError && <WorkspaceWelcome
+      {!loading && !dataError && !homeBoardError && <WorkspaceResume catalog={currentDatabase} schema={metrics.schemaName || 'main'} history={allHistoryItems} revision={dashboardRefreshTrigger}
+        contexts={analysisContexts} onDatabase={catalog=>onSwitchAnalysisContext?.({kind:'database',id:catalog})}
+        onManageDatabases={()=>window.dispatchEvent(new CustomEvent('open-project-manager-modal'))}
+        onDraft={async (tabId,draftSchema)=>{
+          if (!await restoreQueryScope(draftSchema)) return;
+          try {if(!await activateDraftTab(currentDatabase,tabId))return;}
+          catch {toastService.warning('无法恢复该草稿，请刷新后重试');return;}
+          useAppStore.getState().clearPending();
+          onNavigate(Tab.SQL);
+        }}
+        onAllQueries={()=>onNavigate(Tab.HISTORY)} onAllAnalyses={()=>onNavigate(Tab.ANALYSIS_HUB)}
+        onQuery={async (sql,querySchema)=>{
+          if (!await restoreQueryScope(querySchema)) return;
+          if(!querySchema) toastService.info('此历史查询未记录 Schema，执行前请核对分析范围');
+          onSelectQuery?.(sql,false);
+        }} onAnalysis={record=>openAnalysis({...record,analysisId:record.id})}/> }
+      {showWelcome && <WorkspaceWelcome
         hasTables={tables.length > 0} onImport={onOpenImport} onNewQuery={handleNewQuery}
-        onManageDatabases={() => window.dispatchEvent(new CustomEvent('open-project-manager-modal'))}
       />}
       {hasData && !contextMismatch && <>
 
@@ -207,7 +264,7 @@ export const DataIdeMissionControl: React.FC<DataIdeMissionControlProps> = ({
         dashboard={homeDashboard} loading={homeBoardLoading} refreshTrigger={dashboardRefreshTrigger}
         brushFilter={brushFilter} onBrushFilterChange={changeBrushFilter}
         onDashboardChange={(d) => onHomeDashboardChange?.(d)} onNavigate={onNavigate}
-        onGenerateChart={handleGenerateChart} onNewQuery={handleNewQuery}
+        onGenerateChart={handleGenerateChart}
         onSelectTable={onSelectTable} onSelectTableStructure={onSelectTableStructure} onSelectTableDataFlow={onSelectTableDataFlow}
       />
 
@@ -224,6 +281,7 @@ export const DataIdeMissionControl: React.FC<DataIdeMissionControlProps> = ({
       </div>}
       </>}
       {!hasData && metrics.errorCount > 0 && <button className="text-monokai-pink" onClick={() => onNavigate(Tab.HISTORY)}>查看失败查询（{metrics.errorCount}）</button>}
+      </div>
     </div>
   );
 };

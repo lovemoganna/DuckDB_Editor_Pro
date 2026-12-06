@@ -17,6 +17,7 @@ export interface ToastEvent {
   severity: ToastSeverity;
   detail?: string;
   duration?: number;
+  actions?: Array<{ label: string; onClick: () => void }>;
 }
 
 type ToastListener = (event: ToastEvent) => void;
@@ -34,6 +35,7 @@ class ToastService {
     severity: ToastSeverity = 'info',
     detail?: string,
     duration?: number,
+    actions?: ToastEvent['actions'],
   ) {
     const event: ToastEvent = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -41,6 +43,7 @@ class ToastService {
       severity,
       detail,
       duration,
+      actions,
     };
     this.listeners.forEach(l => l(event));
   }

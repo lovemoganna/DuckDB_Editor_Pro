@@ -4,6 +4,7 @@ import { duckDBService, type DuckDBRuntimeInfo } from '../../services/duckdbServ
 import { useAppStore } from '../../hooks/store/useAppStore';
 
 interface StudioBottomBarProps {
+  compact?:boolean;
   runtimeInfo?: DuckDBRuntimeInfo;
   onRefresh?: () => void;
   queryStats?: {
@@ -15,6 +16,7 @@ interface StudioBottomBarProps {
 
 export const StudioBottomBar: React.FC<StudioBottomBarProps> = ({
   runtimeInfo,
+  compact=false,
   onRefresh,
 }) => {
   const tables = useAppStore(state => state.tables);
@@ -57,6 +59,11 @@ export const StudioBottomBar: React.FC<StudioBottomBarProps> = ({
   const dbVersion = runtimeInfo?.version || '—';
   const storageMode = runtimeInfo?.storageMode ? runtimeInfo.storageMode.toUpperCase() : 'WASM';
   const ready = runtimeInfo?.ready === true;
+
+  if(compact)return <footer className="workspace-status-footer">
+    <span className={ready?'workspace-connection-ready':''}><span aria-hidden="true">●</span> {ready?'已连接':'正在连接'}<span className="workspace-status-catalog"> · {runtimeInfo?.currentDatabase||'待连接'}</span></span>
+    <details><summary>运行状态</summary><div className="workspace-runtime-details"><strong>DuckDB {dbVersion}</strong><p>存储模式：{storageMode}</p><p>{tableCount} 张表 · 内存: {memoryDisplay}</p><p>{ready?'引擎就绪':'等待连接'} · {timeStr}</p><button type="button" onClick={handleRefreshClick} aria-label="刷新运行时状态"><RefreshCw size={14} aria-hidden="true"/>刷新运行状态</button></div></details>
+  </footer>;
 
   return (
     <footer className="h-7 w-full shrink-0 bg-monokai-surface border-t border-monokai-border px-4 flex items-center justify-between text-meta font-mono text-monokai-comment select-none z-30 text-xs whitespace-nowrap">

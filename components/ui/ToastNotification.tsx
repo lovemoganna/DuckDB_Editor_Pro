@@ -20,6 +20,7 @@ export interface ToastItem {
   detail?: string;
   type: ToastType;
   duration?: number;
+  actions?: Array<{ label: string; onClick: () => void }>;
 }
 
 interface ToastProps {
@@ -110,6 +111,8 @@ const SingleToast: React.FC<ToastProps> = ({ item, onClose }) => {
       aria-live="polite"
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
+      onFocusCapture={() => setIsHovered(true)}
+      onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setIsHovered(false); }}
       className={`relative flex items-start gap-3 px-4 py-3 rounded-lg border shadow-2xl backdrop-blur-md overflow-hidden w-[340px] max-w-[calc(100vw-32px)] transition-all duration-200 ${
         isHovered ? 'scale-[1.02] border-opacity-80 shadow-black/50' : ''
       } ${styles.bg} ${styles.border}`}
@@ -125,6 +128,7 @@ const SingleToast: React.FC<ToastProps> = ({ item, onClose }) => {
         {item.detail && (
           <p className="text-[11px] text-monokai-comment mt-0.5 leading-relaxed font-mono select-text">{item.detail}</p>
         )}
+        {item.actions && <div className="flex flex-wrap gap-3 mt-2">{item.actions.map(action => <button key={action.label} type="button" className="text-xs text-monokai-accent underline rounded focus-visible:outline focus-visible:outline-2" onClick={() => { action.onClick(); onClose(item.id); }}>{action.label}</button>)}</div>}
       </div>
 
       {/* Close Button */}
@@ -161,6 +165,7 @@ export function useToastManager() {
           type: event.severity,
           detail: event.detail,
           duration: event.duration,
+          actions: event.actions,
         },
       ]);
     });

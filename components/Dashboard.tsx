@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { toastService } from '../services/toastService';
 import { UploadCloud, Loader2 } from 'lucide-react';
 import { Tab } from '../types';
 import { type DuckDBRuntimeInfo } from '../services/duckdbService';
@@ -93,6 +94,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   }, [onNavigate]);
 
   const handleGlobalDragOver = (e: React.DragEvent) => {
+    if (!Array.from(e.dataTransfer.types).includes('Files')) return;
     e.preventDefault();
     e.stopPropagation();
     if (!isDraggingOver) setIsDraggingOver(true);
@@ -109,8 +111,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
     e.preventDefault();
     e.stopPropagation();
     setIsDraggingOver(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) void handleImportFile(file);
+    const files = Array.from(e.dataTransfer.files || []);
+    if (files.length !== 1) { if (files.length > 1) toastService.info('一次请拖入一个文件；Excel 可在导入向导中选择多个工作表'); return; }
+    const file = files[0];
+    if (/\.sql$/i.test(file.name)) { void handleImportFile(file); return; }
+    window.dispatchEvent(new CustomEvent('duckdb-open-import', {detail:{file}}));
   };
 
   return (
@@ -118,14 +123,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
       onDragOver={handleGlobalDragOver}
       onDragLeave={handleGlobalDragLeave}
       onDrop={handleGlobalDrop}
-      className="relative flex flex-col flex-1 h-full w-full overflow-y-auto bg-monokai-bg text-monokai-fg px-3 sm:px-4 lg:px-5 py-3 select-text custom-scrollbar space-y-3 font-sans text-xs"
+      className="relative flex flex-col flex-1 h-full w-full overflow-y-auto bg-monokai-bg text-monokai-fg select-text custom-scrollbar font-sans text-xs"
     >
       {isDraggingOver && (
         <div className="absolute inset-0 z-50 m-3 flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-monokai-accent bg-monokai-bg/90 backdrop-blur-xs pointer-events-none animate-in fade-in duration-150 select-none">
           <div className="mb-2.5 flex h-12 w-12 items-center justify-center rounded-xl border border-monokai-border bg-monokai-elevated text-monokai-accent">
             <UploadCloud className="h-6 w-6" />
           </div>
-          <h3 className="text-base font-bold tracking-wide text-monokai-fg">释放文件以即时解析导入</h3>
+          <h3 className="text-base font-bold tracking-wide text-monokai-fg">释放文件，进入导入流程</h3>
           <p className="mt-1 font-mono text-xs text-monokai-comment">
             支持 .csv, .xlsx, .xls, .parquet, .json, .arrow, .sqlite, .db, .tsv
           </p>
@@ -133,7 +138,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       )}
 
       {importState.status === 'importing' && (
-        <div className="flex items-center justify-between rounded-xl border border-monokai-border bg-monokai-surface px-4 py-2.5 text-xs font-mono shadow-sm animate-in fade-in slide-in-from-top-2 duration-200">
+        <div className="m-3 flex items-center justify-between rounded-xl border border-monokai-border bg-monokai-surface px-4 py-2.5 text-xs font-mono shadow-sm animate-in fade-in slide-in-from-top-2 duration-200">
           <div className="flex items-center gap-2.5">
             <Loader2 className="h-4 w-4 shrink-0 animate-spin text-monokai-accent" />
             <span className="text-monokai-fg">

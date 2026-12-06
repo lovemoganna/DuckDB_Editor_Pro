@@ -58,10 +58,14 @@ import { importSqlWorkspace } from '../services/sqlWorkspaceService';
 import { Tab } from '../types';
 import { useAppStore } from '../hooks/store/useAppStore';
 
+import type {ImportedTableRef} from '../services/importNavigation';
+
 export interface ImportWizardProps {
+  initialFile?: File | null;
   isOpen: boolean;
   onClose: () => void;
   onImportComplete: (createdTables?: string[]) => void;
+  importActions?: (tables:ImportedTableRef[])=>Array<{ label: string; onClick: () => void }>;
   onRefreshTables: () => Promise<void>;
   onNotify?: (message: string, type: 'success' | 'error' | 'info') => void;
 }
@@ -145,9 +149,11 @@ const CONFLICT_CARDS = [
 ];
 
 export const ImportWizard: React.FC<ImportWizardProps> = ({
+  initialFile,
   isOpen,
   onClose,
   onImportComplete,
+  importActions,
   onRefreshTables,
   onNotify,
 }) => {
@@ -682,6 +688,14 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
     setParseOptions(nextOpts);
   };
 
+  const receivedFile = useRef<File | null>(null);
+  useEffect(() => {
+    if (!initialFile) { receivedFile.current = null; return; }
+    if (!isOpen || receivedFile.current === initialFile) return;
+    receivedFile.current = initialFile;
+    handleFileChange(initialFile);
+  }, [isOpen, initialFile]);
+
   const handleUrlChange = (newUrl: string) => {
     setUrl(newUrl);
     if (newUrl.trim()) {
@@ -805,6 +819,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
       setStatusMessage(`正在写入 DuckDB 数据库 (${nonBlankSelected.length} 个工作表)...`);
 
       try {
+        const importScope=await duckDBService.getCurrentCatalogAndSchema();
         const batchItems = nonBlankSelected.map(s => ({
           sheetName: s.name,
           tableName: s.targetTableName || (parseOptions.format === 'Excel' ? cleanIdentifier(s.name) : `${tableName}_${s.name}`),
@@ -835,15 +850,11 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
         setLifecycleState('SUCCESS');
         const successMsg = `已成功导入 ${results.length} 个工作表，共 ${totalRows.toLocaleString()} 行数据`;
         setStatusMessage(successMsg);
-        toastService.success(
-          `成功导入 ${results.length} 个工作表 (${totalRows.toLocaleString()} 行): ${createdTables.join(', ')}`
-        );
-        if (onNotify) {
-          onNotify(`成功导入 ${results.length} 个工作表到 Schema "${schema}"`, 'success');
-        }
-
         await onRefreshTables();
-        onImportComplete(createdTables);
+        await onImportComplete(createdTables);
+        toastService.show(
+          `成功导入 ${results.length} 个工作表 (${totalRows.toLocaleString()} 行): ${createdTables.join(', ')}`, 'success', undefined, 12000, importActions?.(createdTables.map(table=>({catalog:importScope.catalog,schema,table})))
+        );
         setShowConfirmModal(false);
         handleClose();
       } catch (err: any) {
@@ -877,6 +888,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
     setStatusMessage('正在写入 DuckDB 数据库并校验物理落库...');
 
     try {
+      const importScope=await duckDBService.getCurrentCatalogAndSchema();
       const result = await dataImportService.executeImport(
         rawSqlSource,
         schema,
@@ -898,15 +910,11 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
 
       setLifecycleState('SUCCESS');
       setStatusMessage(`已成功导入 ${result.rowCount.toLocaleString()} 行数据`);
-      toastService.success(
-        `成功导入数据表 "${result.schema}.${result.tableName}" (${result.rowCount.toLocaleString()} 行)`
-      );
-      if (onNotify) {
-        onNotify(`成功导入数据表 "${result.schema}.${result.tableName}"`, 'success');
-      }
-
       await onRefreshTables();
-      onImportComplete([result.tableName]);
+      await onImportComplete([result.tableName]);
+      toastService.show(
+        `成功导入数据表 "${result.schema}.${result.tableName}" (${result.rowCount.toLocaleString()} 行)`, 'success', undefined, 12000, importActions?.([{catalog:importScope.catalog,schema:result.schema,table:result.tableName}])
+      );
       setShowConfirmModal(false);
       handleClose();
     } catch (err: any) {

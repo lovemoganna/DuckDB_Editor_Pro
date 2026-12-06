@@ -225,7 +225,7 @@ describe('sqlCompletionEngine Unit Tests', () => {
       expect(userCol?.boost).toBeGreaterThan(60);
 
       // Functions should also be available
-      const countFn = result!.options.find(o => o.label === 'COUNT');
+      const countFn = result!.options.find(o => o.label.toLowerCase() === 'count' && o.type === 'function');
       expect(countFn).toBeDefined();
     });
   });

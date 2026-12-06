@@ -282,6 +282,8 @@ export interface Notification {
 
 export interface QueryHistoryItem {
   id: string;
+  schemaName?: string;
+  title?: string;
   databaseName?: string;
   sql: string;
   timestamp: number;

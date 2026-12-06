@@ -38,6 +38,7 @@ export function useOverlayFocus(open: boolean, panelRef: RefObject<HTMLElement>,
     const handleKeyDown = (event: KeyboardEvent) => {
       if (overlays[overlays.length - 1] !== panel) return;
       if (event.key === 'Escape') {
+        if (event.target instanceof Element && event.target.closest('[data-overlay-escape="local"]')) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         closeRef.current();

@@ -94,7 +94,11 @@ export class QueryExecutionService {
     const limitMatch = sql.match(/\bLIMIT\s+(\d+)\b/i);
     const limitClause = limitMatch ? parseInt(limitMatch[1], 10) : undefined;
 
+    let schemaName: string | undefined;
     try {
+      const scope = await duckDBService.getCurrentCatalogAndSchema();
+      if (cancelToken.signal.aborted || !sameContext() || scope.catalog !== databaseName) { task.status = 'cancelled'; return { task }; }
+      schemaName = scope.schema;
       const context = options?.executionContext || { tabId, documentSql: sql, baseOffset: 0 };
       let bindingVersion=useWorkflowStore.getState().bindingVersion;
       if (!options?.explain && !options?.isProfile){const sync=useWorkflowStore.getState().syncFromSql(context.documentSql, tabTitle, false, tabId);bindingVersion=useWorkflowStore.getState().bindingVersion;await sync;}
@@ -141,6 +145,8 @@ export class QueryExecutionService {
             id: snapshotId,
             sql,
             databaseName,
+            schemaName,
+            title: tabTitle,
             timestamp: Date.now(),
             status: 'success',
             executionTime: duration,
@@ -176,6 +182,8 @@ export class QueryExecutionService {
             id: taskId,
             sql,
             databaseName,
+            schemaName,
+            title: tabTitle,
             timestamp: Date.now(),
             status: 'error',
             executionTime: duration,

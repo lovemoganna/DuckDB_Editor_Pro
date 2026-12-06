@@ -944,6 +944,12 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({ onRun, initialCode, pendin
         </div>
     );
 
+    const sqlExtensions = useSqlEditorExtensions({
+        onExecute: onRun,
+        onCancel: cancelExecution,
+        onNavigateHistory: handleNavigateHistory,
+    });
+
     return (
         <div className="context-ide-sql flex flex-col h-full gap-0 overflow-hidden bg-monokai-bg relative" data-context-ide="sql">
             <SaveQueryModal
@@ -1282,11 +1288,7 @@ export const SqlEditor: React.FC<SqlEditorProps> = ({ onRun, initialCode, pendin
                                     cursorOffsetRef.current = main.head;
                                 }}
                                 extensions={[executionHighlight,executionHighlightTheme,
-                                    ...useSqlEditorExtensions({
-                                        onExecute: onRun,
-                                        onCancel: cancelExecution,
-                                        onNavigateHistory: handleNavigateHistory,
-                                    }),
+                                    ...sqlExtensions,
                                     EditorView.lineWrapping,
                                     EditorView.theme({
                                         "&": { backgroundColor: uiTheme === 'light' ? 'var(--monokai-surface)' : '#272822', color: 'var(--monokai-fg)', fontFamily: "'Victor Mono', 'JetBrains Mono', Consolas, Menlo, Monaco, monospace", fontSize: `${SQL_EDITOR_FONT_SIZE} !important` },

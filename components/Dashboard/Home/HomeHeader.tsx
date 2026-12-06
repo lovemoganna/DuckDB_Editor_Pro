@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, Check, Database, Upload, RotateCcw } from 'lucide-react';
+import { ChevronDown, Check, Database, Upload, RotateCcw, SquareTerminal, FolderOpen } from 'lucide-react';
 import { Tab } from '../../../types';
 import { type DashboardDbMetrics, type TableItemDetail } from '../../../hooks/useDashboardWorkflow';
 import { DB } from '../dashboardUi';
@@ -20,10 +20,16 @@ export interface HomeHeaderProps {
   analysisContexts?: AnalysisContextOption[];
   onSwitchAnalysisContext?: (target: { id: string; kind: AnalysisContextOption['kind'] }) => void;
   onNavigate: (tab: Tab) => void;
+  compact?:boolean;
+  scopeInSidebar?:boolean;
   onOpenImport?: () => void;
+  onNewQuery?:()=>void;
+  newQueryLabel?:string;
+  onManageDatabases?:()=>void;
   onGenerateChart?: () => void;
   onContinueAnalysis?: () => void;
   onRefresh?: () => void;
+  panelControl?: React.ReactNode;
   isRefreshing?: boolean;
 }
 
@@ -34,10 +40,16 @@ export const HomeHeader: React.FC<HomeHeaderProps> = ({
   analysisContexts = [],
   onSwitchAnalysisContext,
   onNavigate,
+  compact=false,
+  scopeInSidebar=false,
   onOpenImport,
+  onNewQuery,
+  newQueryLabel='新建查询',
+  onManageDatabases,
   onGenerateChart,
   onContinueAnalysis,
   onRefresh,
+  panelControl,
   isRefreshing = false,
 }) => {
   const [dbMenuOpen, setDbMenuOpen] = useState(false);
@@ -69,8 +81,11 @@ export const HomeHeader: React.FC<HomeHeaderProps> = ({
   useEffect(() => {
     if (!dbMenuOpen || !menuPos) return;
     const menu = menuRef.current;
-    (menu?.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]') || menu?.querySelector<HTMLButtonElement>('[role="option"], button'))?.focus();
-  }, [dbMenuOpen, Boolean(menuPos)]);
+    if (menu?.contains(document.activeElement) && document.activeElement?.getAttribute('role') === 'option') return;
+    const firstOption = menu?.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]')
+      ?? menu?.querySelector<HTMLButtonElement>('[role="option"]');
+    (firstOption ?? menu?.querySelector<HTMLButtonElement>('button'))?.focus();
+  }, [dbMenuOpen, menuPos, analysisContexts]);
 
   const closeMenu = () => { setDbMenuOpen(false); triggerRef.current?.focus(); };
 
@@ -96,13 +111,19 @@ export const HomeHeader: React.FC<HomeHeaderProps> = ({
   const contextLine = tables.length > 0 ? `${tables.length} 个数据集 · ${metrics?.formattedTotalRows || '未知'} 行 · 数据规模未应用筛选` : '';
 
   return (
-    <header className="home-context-header relative z-20 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between select-text pb-1">
-      <div className="min-w-0 space-y-1.5">
-        <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-          <h1 className="text-sm font-semibold tracking-tight text-monokai-fg font-sans">分析范围</h1>
-          <span className="font-mono text-2xs text-monokai-comment">/</span>
+    <header className={`${compact?'workspace-scope-control ':''}home-context-header relative z-20 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between select-text pb-1`}>
+      <div className="workspace-heading min-w-0 space-y-1.5">
+        {!compact && <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <h1 className="text-sm font-semibold tracking-tight text-monokai-fg font-sans">工作台</h1>
+          {panelControl}
+        </div>}
+        {scopeInSidebar&&<p className="workspace-active-path">{dbName}<span aria-hidden="true"> / </span>{schemaName}</p>}
+        {!scopeInSidebar&&<>
+        <div className="workspace-scope-line">
+          <span className="workspace-context-label">数据库</span>
           <button
             ref={triggerRef}
+            aria-label={currentLabel}
             type="button"
             disabled={!onSwitchAnalysisContext || isRefreshing}
             onClick={() => setDbMenuOpen((v) => !v)}
@@ -114,11 +135,14 @@ export const HomeHeader: React.FC<HomeHeaderProps> = ({
             aria-controls={dbMenuOpen ? 'home-db-switcher-menu' : undefined}
           >
             <Database className="h-3 w-3 shrink-0" />
-            <span className="truncate">{currentLabel}</span>
+            <span className="truncate">{dbName}</span>
             <ChevronDown className={`h-3 w-3 shrink-0 transition-transform ${dbMenuOpen ? 'rotate-180' : ''}`} />
           </button>
+          <span className="workspace-schema"><span>Schema</span><code title={schemaName}>{schemaName}</code></span>
+          <details className="workspace-storage"><summary>{dbName==='memory'?'临时工作区':'已连接'}</summary><div>{dbName==='memory'?'数据位于临时内存库。SQL 草稿、正式分析和数据文件分别保存；长期保留数据请保存或导出数据库文件。':'当前数据库已连接。SQL 草稿与数据文件分别保存，文件位置和持久化状态可在数据库管理中确认。'}<button type="button" onClick={()=>window.dispatchEvent(new CustomEvent('open-project-manager-modal'))}>查看数据库管理</button></div></details>
         </div>
-        <p title={contextLine} className="flex flex-wrap gap-x-1 text-xs text-monokai-fg-muted font-sans">{tables.length > 0 && <><span className="whitespace-nowrap">{tables.length} 个数据集 · {metrics?.formattedTotalRows || '未知'} 行</span><span className="whitespace-nowrap">· 数据规模未应用筛选</span></>}</p>
+        </>}
+        {!compact&&<p title={contextLine} className="flex flex-wrap gap-x-1 text-xs text-monokai-fg-muted font-sans">{tables.length > 0 && <><span className="whitespace-nowrap">{tables.length} 个数据集 · {metrics?.formattedTotalRows || '未知'} 行</span><span className="whitespace-nowrap">· 数据规模未应用筛选</span></>}</p>}
       </div>
 
       {dbMenuOpen &&
@@ -143,7 +167,7 @@ export const HomeHeader: React.FC<HomeHeaderProps> = ({
               <span>切换分析数据库</span>
               <span>{(analysisContexts.length > 0 ? analysisContexts : [{ id: schemaName }]).length} 个可用目标</span>
             </div>
-            <div id="home-db-switcher-menu" role="listbox" aria-label="切换分析范围">
+            <div id="home-db-switcher-menu" role="listbox" aria-label="切换分析范围" data-overlay-escape="local">
             {/* 数据库分组 */}
             <div className="px-2.5 pt-1.5 pb-1 text-[10px] font-semibold text-monokai-comment uppercase tracking-wider flex items-center gap-1.5">
               <Database className="h-3 w-3 text-monokai-accent" />
@@ -230,14 +254,14 @@ export const HomeHeader: React.FC<HomeHeaderProps> = ({
               </button>
             </div>
           </div>,
-          document.body,
+          triggerRef.current?.closest('[role="dialog"]') || document.body,
         )}
 
-      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+      {!compact&&<div className="workspace-home-actions flex flex-wrap items-center gap-1.5 shrink-0">
         {onOpenImport && (
           <ActionButton
             size="sm"
-            variant="secondary"
+            variant="primary"
             onClick={onOpenImport}
             icon={Upload}
             title="导入数据文件"
@@ -246,6 +270,8 @@ export const HomeHeader: React.FC<HomeHeaderProps> = ({
           </ActionButton>
         )}
 
+        {onNewQuery&&<ActionButton size="sm" variant="secondary" icon={SquareTerminal} onClick={onNewQuery} aria-label={newQueryLabel}>新建查询</ActionButton>}
+        {onManageDatabases&&<ActionButton size="sm" variant="ghost" icon={FolderOpen} onClick={onManageDatabases} aria-label="打开数据库管理">数据库管理</ActionButton>}
         {onRefresh && (
           <IconButton
             size="sm"
@@ -257,7 +283,7 @@ export const HomeHeader: React.FC<HomeHeaderProps> = ({
             title="刷新数据"
           />
         )}
-      </div>
+      </div>}
     </header>
   );
 };

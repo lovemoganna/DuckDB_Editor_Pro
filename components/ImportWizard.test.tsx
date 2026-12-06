@@ -277,6 +277,9 @@ describe('ImportWizard Studio UI/UX & Lifecycle tests', () => {
 
   it('triggers batch import pipeline and passes createdTables to onImportComplete', async () => {
     const { dataImportService } = await import('../services/dataImportService');
+    const {duckDBService}=await import('../services/duckdbService');
+    const scopeSpy=vi.spyOn(duckDBService,'getCurrentCatalogAndSchema').mockResolvedValue({catalog:'import_target',schema:'main'});
+    const importActions=vi.fn().mockReturnValue([]);
     const sniffSpy = vi.spyOn(dataImportService, 'sniffSource').mockResolvedValue({
       fileName: 'excel_data.xlsx',
       format: 'Excel',
@@ -318,6 +321,7 @@ describe('ImportWizard Studio UI/UX & Lifecycle tests', () => {
       <ImportWizard
         isOpen={true}
         onClose={vi.fn()}
+        importActions={importActions}
         onImportComplete={onImportCompleteMock}
         onRefreshTables={onRefreshTablesMock}
       />
@@ -333,10 +337,12 @@ describe('ImportWizard Studio UI/UX & Lifecycle tests', () => {
     await vi.waitFor(() => {
       expect(batchSpy).toHaveBeenCalled();
       expect(onImportCompleteMock).toHaveBeenCalledWith(['imported_sheeta']);
+      expect(importActions).toHaveBeenCalledWith([{catalog:'import_target',schema:'main',table:'imported_sheeta'}]);
     });
 
     sniffSpy.mockRestore();
     batchSpy.mockRestore();
+    scopeSpy.mockRestore();
   });
 
   it('supports snake_case batch transformation for column mapping', async () => {
@@ -441,6 +447,7 @@ describe('ImportWizard Studio UI/UX & Lifecycle tests', () => {
 
   it('fetches existing tables and allows selecting a table from dropdown picker', async () => {
     const { duckDBService } = await import('../services/duckdbService');
+    const schemaSpy = vi.spyOn(duckDBService, 'getAvailableSchemas').mockResolvedValue(['main']);
     const getTableListSpy = vi.spyOn(duckDBService, 'getTableList').mockResolvedValue(['users', 'orders', 'transactions']);
 
     render(
@@ -480,7 +487,7 @@ describe('ImportWizard Studio UI/UX & Lifecycle tests', () => {
     // Should display existing table indicator badge
     expect(screen.getByText('已有同名表')).toBeTruthy();
 
-    getTableListSpy.mockRestore();
+    getTableListSpy.mockRestore();schemaSpy.mockRestore();
   });
 
   it('supports filtering sheets with sheet search and clicking sheet in mapping drawer to switch preview', async () => {
@@ -579,4 +586,16 @@ describe('ImportWizard Studio UI/UX & Lifecycle tests', () => {
 
     sniffSpy.mockRestore();
   });
+});
+
+it('previews a dropped initial file once without importing it, including StrictMode replay',async()=>{
+  const {dataImportService}=await import('../services/dataImportService');
+  const sniff=vi.spyOn(dataImportService,'sniffSource').mockResolvedValue({fileName:'dropped.csv',format:'CSV',fileSizeBytes:12,formattedSize:'12 B',rowCount:1,columnCount:1,encoding:'UTF-8',hasHeader:true,columns:[{index:1,sourceName:'amount',targetName:'amount',inferredType:'INTEGER',nullable:false,sampleValue:42}],previewRows:[{amount:42}],rawSqlSource:'SELECT 42 AS amount'} as any);
+  const completed=vi.fn();
+  try {
+    render(<React.StrictMode><ImportWizard isOpen initialFile={new File(['amount\n42'],'dropped.csv')} onClose={vi.fn()} onImportComplete={completed} onRefreshTables={vi.fn()}/></React.StrictMode>);
+    await screen.findAllByText('dropped.csv');
+    await vi.waitFor(()=>expect(sniff).toHaveBeenCalledOnce());
+    expect(sniff).toHaveBeenCalledOnce();expect(completed).not.toHaveBeenCalled();
+  }finally{sniff.mockRestore();}
 });

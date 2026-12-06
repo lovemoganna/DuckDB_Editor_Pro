@@ -103,7 +103,7 @@ describe('Analysis Home (DataIdeMissionControl)', () => {
     const board = {id:'saved',name:'已保存视图',databaseName:'memory',items:[{i:'item',savedQueryId:'missing',x:0,y:0,w:6,h:7}]} as any;
     render(<DataIdeMissionControl metrics={{...baseMetrics,totalRows:0,formattedTotalRows:'0'}} tables={[]} queries={[]}
       homeDashboard={board} onNavigate={vi.fn()} onOpenImport={vi.fn()} onOpenCreate={vi.fn()} onOpenSettings={vi.fn()} onRefresh={vi.fn()}/>);
-    expect(screen.queryByText('导入数据开始分析')).toBeNull();
+    expect(screen.queryByRole('heading', { name: '从数据开始' })).toBeNull();
     expect(screen.getByText('1 项分析组件')).toBeTruthy();
     expect(screen.getAllByRole('button',{name:'导入数据',exact:true})).toHaveLength(1);
     expect(board.items).toHaveLength(1);
@@ -127,7 +127,7 @@ describe('Analysis Home (DataIdeMissionControl)', () => {
       />,
     );
 
-    expect(screen.getByRole('heading', {name:'分析范围'})).toBeTruthy();
+    expect(screen.getByRole('heading', {name:'工作台'})).toBeTruthy();
     expect(screen.queryByText('数据资产')).toBeNull();
     expect(screen.queryByText('数据来源与检查')).toBeNull();
     fireEvent.click(screen.getByRole('button', {name:'查看 Schema'}));
@@ -149,20 +149,27 @@ describe('Analysis Home (DataIdeMissionControl)', () => {
   });
 
   it('hides insight strip when healthy and shows it when errors exist', () => {
+    const onNavigate = vi.fn();
+    const onOpenImport = vi.fn();
     const { rerender } = render(
       <DataIdeMissionControl
         metrics={baseMetrics}
         tables={[]}
         queries={[]}
-        onNavigate={vi.fn()}
-        onOpenImport={vi.fn()}
+        onNavigate={onNavigate}
+        onOpenImport={onOpenImport}
         onOpenCreate={vi.fn()}
         onOpenSettings={vi.fn()}
         onRefresh={vi.fn()}
       />,
     );
     expect(screen.queryByText(/发现 .* 项异常/)).toBeNull();
-    expect(screen.getAllByRole('button', {name: '导入数据', exact:true})).toHaveLength(1);
+    expect(screen.getByRole('heading', {name: '从数据开始'})).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', {name: '导入数据', exact:true}));
+    expect(onOpenImport).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', {name: '新建查询', exact:true}));
+    expect(onNavigate).toHaveBeenCalledWith(Tab.SQL);
+    expect(useAppStore.getState().pendingNewQuery).toBe(true);
     expect(screen.queryByRole('button', {name:'添加分析', exact:true})).toBeNull();
 
     rerender(
@@ -207,7 +214,7 @@ describe('Analysis Home (DataIdeMissionControl)', () => {
       onNavigate={vi.fn()} onOpenImport={vi.fn()} onOpenCreate={vi.fn()} onOpenSettings={vi.fn()} onRefresh={vi.fn()}/>);
     expect(screen.queryByRole('button',{name:'添加分析',exact:true})).toBeNull();
     expect(screen.queryByRole('combobox',{name:'浏览数据集'})).toBeNull();
-    expect(screen.getByRole('status').textContent).toContain('加载');
+    expect(screen.getAllByRole('status').some(status => status.textContent?.includes('正在切换数据源，加载分析'))).toBe(true);
     expect(screen.queryByRole('heading',{name:'旧工作台'})).toBeNull();
   });
 });

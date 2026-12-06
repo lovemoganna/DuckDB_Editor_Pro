@@ -37,7 +37,8 @@ import { lightEditorTheme } from '../../themes/sqlEditorThemes';
 import { useUiTheme } from '../../services/uiTheme';
 import { EditorView, Decoration, keymap, type DecorationSet } from '@codemirror/view';
 import { StateField, StateEffect } from '@codemirror/state';
-import { sql } from '@codemirror/lang-sql';
+import { duckDbLanguage } from '../../services/sql/duckdbDialect';
+import { useDuckDbVocabulary } from '../../hooks/useDuckDbVocabulary';
 import { autocompletion, moveCompletionSelection } from '@codemirror/autocomplete';
 import { sqlAutocompleteTheme } from '../../themes/sqlAutocompleteTheme';
 import {
@@ -80,6 +81,8 @@ const highlightLineField = StateField.define<DecorationSet>({
 
 
 export interface SqlQueryTab {
+  schemaName?: string;
+  updatedAt?: number;
   id: string;
   title: string;
   sql: string;
@@ -89,6 +92,7 @@ export interface SqlQueryTab {
 }
 
 interface SqlWorkspacePanelProps {
+  panelControls?: { left: React.ReactNode; right: React.ReactNode };
   tabs: SqlQueryTab[];
   activeTabId: string;
   catalogContext?: { catalog: string; schema: string };
@@ -169,6 +173,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
   aiMode = 'explain',
   onTriggerAiExplain,
   onTriggerAiAnalyze,
+  panelControls,
   onCursorChange,
 }) => {
   const { confirm } = useConfirmDialog();
@@ -375,14 +380,15 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
     return unsubscribe;
   }, []);
 
+  const vocabulary = useDuckDbVocabulary();
   const sqlCompletionSource = useMemo(() => {
-    return createSqlCompletionSource(() => schemaTree);
-  }, [schemaTree]);
+    return createSqlCompletionSource(() => schemaTree, vocabulary);
+  }, [schemaTree, vocabulary]);
 
   // Combined CodeMirror 6 Extensions for SQL Editor with custom Autocomplete
   const editorExtensions = useMemo(() => {
     return [
-      sql(),
+      duckDbLanguage(vocabulary),
       EditorView.contentAttributes.of({ 'aria-label': 'SQL 查询编辑器' }),
       autocompletion({
         override: [sqlCompletionSource],
@@ -399,7 +405,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
       dataFlowHighlightTheme,
       highlightLineField,
     ];
-  }, [sqlCompletionSource, editorThemeExtension, dataFlowHighlightTheme]);
+  }, [vocabulary, sqlCompletionSource, editorThemeExtension, dataFlowHighlightTheme]);
 
   const handleRunSelection = () => {
     const selected = getSelectedSql();
@@ -1061,7 +1067,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
     <div ref={containerRef} className="flex h-full w-full flex-col bg-monokai-bg select-none text-monokai-fg font-sans">
       {/* 1. Tab Bar (Dedicated File & Query Tabs Layer) - Refined visual hierarchy */}
       <div
-        className="flex h-9 shrink-0 items-center justify-between border-b border-monokai-border bg-gradient-to-b from-monokai-sidebar via-monokai-sidebar/95 to-monokai-bg/60 px-2 select-none z-30 relative"
+        className="flex min-h-9 shrink-0 items-center justify-between gap-2 border-b border-monokai-border bg-gradient-to-b from-monokai-sidebar via-monokai-sidebar/95 to-monokai-bg/60 px-2 select-none z-30 relative"
         onDoubleClick={(e) => {
           if (e.target === e.currentTarget) onAddTab();
         }}
@@ -1069,6 +1075,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
       >
         {/* Subtle top hairline highlight */}
         <span className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-monokai-fg/8 to-transparent" />
+        {panelControls?.left}
 
         {/* Left: Query Tabs with smooth horizontal scroll & active indicator */}
         <div
@@ -1209,7 +1216,8 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
 
         {/* Right Tab Bar Utilities: Tab count */}
         <div className="flex items-center gap-2 text-monokai-comment text-[11px] font-mono shrink-0 pl-2">
-          <span>{tabs.length} 个查询</span>
+          <span className="max-sm:hidden">{tabs.length} 个查询</span>
+          {panelControls?.right}
         </div>
       </div>
 

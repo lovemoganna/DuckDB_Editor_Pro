@@ -279,6 +279,8 @@ export default defineConfig({
     'process.env': {},
   },
   resolve: {
+    // The SQL dialect and its semantic decorations must read the same language state.
+    dedupe: ['@codemirror/language'],
     alias: {
       '@': path.resolve(__dirname, './'),
       '@Skills': path.resolve(__dirname, './Skills'),

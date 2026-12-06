@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkbenchView } from './WorkbenchView';
 import { useAppStore } from '../../hooks/store/useAppStore';
+import { dbService } from '../../services/dbService';
 
 // Mock chartjs to avoid canvas errors in jsdom
 vi.mock('react-chartjs-2', () => ({
@@ -15,6 +16,8 @@ vi.mock('react-chartjs-2', () => ({
 
 beforeEach(() => {
   useAppStore.getState().clearPending();
+  useAppStore.getState().setCurrentDatabase('memory');
+  for (const key of ['left-open', 'right-open', 'right-mode', 'right-ai-tab']) localStorage.removeItem(`duckdb-sql-${key}`);
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
 });
 
@@ -38,13 +41,18 @@ describe('WorkbenchView BRD v1.0 & Ultimate Mockup Architecture', () => {
   };
 
   it('consumes the home new-query intent once after workspace restoration', async () => {
+    const savedWorkspace = vi.spyOn(dbService, 'getDomainSetting').mockResolvedValue(null);
     useAppStore.getState().setPendingNewQuery(true);
-    const view = render(<WorkbenchView {...defaultProps}/>);
-    await waitFor(() => expect(useAppStore.getState().pendingNewQuery).toBe(false));
-    expect(screen.getAllByText('查询 2').length).toBeGreaterThan(0);
-    view.rerender(<WorkbenchView {...defaultProps}/>);
-    expect(screen.queryByText('查询 3')).toBeNull();
-    expect(screen.getByText(/等待执行查询/)).toBeTruthy();
+    try {
+      const view = render(<WorkbenchView {...defaultProps}/>);
+      expect(useAppStore.getState().pendingNewQuery).toBe(true);
+      const queryTab = await screen.findByRole('tab', { name: /查询 2/ });
+      expect(queryTab).toHaveAttribute('aria-selected', 'true');
+      expect(useAppStore.getState().pendingNewQuery).toBe(false);
+      view.rerender(<WorkbenchView {...defaultProps}/>);
+      expect(screen.queryByText('查询 3')).toBeNull();
+      expect(screen.getByText(/等待执行查询/)).toBeTruthy();
+    } finally { savedWorkspace.mockRestore(); }
   });
 
   it('renders unified 4-core-area workbench matching final blueprint and AI Assistant', () => {
@@ -52,7 +60,7 @@ describe('WorkbenchView BRD v1.0 & Ultimate Mockup Architecture', () => {
 
     // 1. Data Explorer — desktop viewport keeps left rail open
     expect(screen.getByText('数据资源浏览')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '隐藏左侧边栏' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '数据源' })).toBeTruthy();
     expect(screen.getAllByText('memory').length).toBeGreaterThan(0);
     expect(screen.getAllByText('main').length).toBeGreaterThan(0);
     expect(screen.getAllByText('orders').length).toBeGreaterThan(0);
@@ -83,7 +91,7 @@ describe('WorkbenchView BRD v1.0 & Ultimate Mockup Architecture', () => {
     expect(screen.getByText(/等待执行查询/)).toBeTruthy();
 
     // 4. Column Inspector — default rail is collapsed; expand then verify
-    fireEvent.click(screen.getByRole('button', { name: '展开列画像' }));
+    fireEvent.click(screen.getByRole('button', { name: '检查器' }));
     expect(screen.getByText('数据探查')).toBeTruthy();
     expect(screen.getByText('暂无活动列统计')).toBeTruthy();
 
@@ -93,15 +101,15 @@ describe('WorkbenchView BRD v1.0 & Ultimate Mockup Architecture', () => {
     expect(screen.getAllByText('就绪').length).toBeGreaterThan(0);
   });
 
-  it('starts with compact side rails on phone-sized viewports', () => {
+  it('keeps both drawer toggles reachable on phone-sized viewports', () => {
     const previousWidth = window.innerWidth;
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
     render(<WorkbenchView {...defaultProps} />);
 
     expect(screen.queryByText('数据资源浏览')).toBeNull();
     expect(screen.queryByText('数据探查')).toBeNull();
-    expect(screen.getByRole('button', { name: '展示左侧边栏' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '展开列画像' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '数据源' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '检查器' })).toBeTruthy();
 
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: previousWidth });
   });
@@ -109,13 +117,13 @@ describe('WorkbenchView BRD v1.0 & Ultimate Mockup Architecture', () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
     render(<WorkbenchView {...defaultProps} />);
 
-    const trigger = screen.getByRole('button', { name: '展开列画像' });
+    const trigger = screen.getByRole('button', { name: '检查器' });
     fireEvent.click(trigger);
     expect(screen.getByText('数据探查')).toBeTruthy();
 
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByText('数据探查')).toBeNull());
-    await waitFor(() => expect(screen.getByRole('button', { name: '展开列画像' })).toHaveFocus());
+    await waitFor(() => expect(trigger).toHaveFocus());
   });
   it('supports opening Runtime Center modal when clicking status bar indicator', () => {
     render(<WorkbenchView {...defaultProps} />);

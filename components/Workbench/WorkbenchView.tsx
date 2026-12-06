@@ -1,3 +1,5 @@
+import { WorkspacePanelToggle, WorkspaceSidePanel } from '../ui/WorkspaceSidePanel';
+import { useWorkspacePanels, useWorkspacePreference } from '../../hooks/useWorkspacePanels';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { DataExplorerPanel } from './DataExplorerPanel';
 import { SqlWorkspacePanel, SqlQueryTab } from './SqlWorkspacePanel';
@@ -9,6 +11,7 @@ import { RuntimeCenterModal } from './RuntimeCenterModal';
 import { CommandPaletteModal } from './CommandPaletteModal';
 import { WorkspaceRecoveryModal } from './WorkspaceRecoveryModal';
 import { duckDBService, type DuckDBRuntimeInfo } from '../../services/duckdbService';
+import { persistDraftWorkspace } from '../../services/workbench/draftWorkspace';
 import { queryExecutionService } from '../../services/workbench/queryExecutionService';
 import { querySnapshotManager } from '../../services/workbench/querySnapshotManager';
 import { columnProfiler } from '../../services/workbench/columnProfiler';
@@ -19,18 +22,14 @@ import { aiService } from '../../services/aiService';
 import { exportCsv, exportJson, downloadBlob } from '../../utils/sqlExporter';
 import {
   PanelLeft,
-  PanelLeftOpen,
   PanelLeftClose,
-  PanelRight,
   ChevronUp,
   ChevronDown,
   History,
   AlertCircle,
-  Database,
   Activity,
   X,
   Upload,
-  Sparkles,
   FolderPlus,
 } from 'lucide-react';
 import { toastService } from '../../services/toastService';
@@ -73,15 +72,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [isDataFlowActive, setIsDataFlowActive] = useState<boolean>(initialDataFlowActive);
 
   // Panel dimensions and collapse state — left sidebar sized so table names (e.g. life_introspection) stay readable
-  const [leftWidth, setLeftWidth] = useState<number>(320);
-  const [rightWidth, setRightWidth] = useState<number>(500);
-  const [isLeftCollapsed, setIsLeftCollapsed] = useState<boolean>(() => {
-    if (typeof window !== 'undefined') {
-      return window.innerWidth < 1024;
-    }
-    return false;
-  });
-  const [isRightCollapsed, setIsRightCollapsed] = useState(true);
+  const panels = useWorkspacePanels('sql', 1200);
+  const [leftWidth, setLeftWidth] = useWorkspacePreference<number>('duckdb-sql-left-width', 320, value => typeof value === 'number' && value >= 280 && value <= 480);
+  const [rightWidth, setRightWidth] = useWorkspacePreference<number>('duckdb-sql-right-width', 500, value => typeof value === 'number' && value >= 240 && value <= 650);
+  const leftPanelId = 'sql-workspace-data-panel';
+  const rightPanelId = 'sql-workspace-inspector-panel';
+  const { open, setOpen } = panels;
   const [editorCursor, setEditorCursor] = useState<{ line: number; col: number; selectedChars?: number }>({
     line: 1,
     col: 1,
@@ -92,28 +88,11 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [isDraggingLeft, setIsDraggingLeft] = useState<boolean>(false);
   const [isDraggingRight, setIsDraggingRight] = useState<boolean>(false);
   const containerRef = useRef<HTMLDivElement>(null);
-  const leftPanelTriggerRef = useRef<HTMLButtonElement>(null);
-  const rightPanelTriggerRef = useRef<HTMLButtonElement>(null);
   const lastInjectedRef = useRef<{ sql: string; time: number } | null>(null);
 
-  // Preserve the three-column desktop workflow while keeping the editor usable on narrow screens.
-  useEffect(() => {
-    const collapseForViewport = () => {
-      if (window.innerWidth < 1024) {
-        setIsLeftCollapsed(true);
-      }
-      if (window.innerWidth < 1200) {
-        setIsRightCollapsed(true);
-      }
-    };
-    collapseForViewport();
-    window.addEventListener('resize', collapseForViewport);
-    return () => window.removeEventListener('resize', collapseForViewport);
-  }, []);
-
   // Right panel mode: Column Inspector (default) or AI Assistant ('explain' | 'analyze')
-  const [rightPanelMode, setRightPanelMode] = useState<'ai' | 'inspector'>('inspector');
-  const [aiSubTab, setAiSubTab] = useState<'explain' | 'analyze'>('explain');
+  const [rightPanelMode, setRightPanelMode] = useWorkspacePreference<'ai' | 'inspector'>('duckdb-sql-right-mode', 'inspector', value => value === 'ai' || value === 'inspector');
+  const [aiSubTab, setAiSubTab] = useWorkspacePreference<'explain' | 'analyze'>('duckdb-sql-right-ai-tab', 'explain', value => value === 'explain' || value === 'analyze');
   /** Operator / plan snippet sent from ExplainPlanView → AI analyze focus. */
   const [aiPlanFocus, setAiPlanFocus] = useState<string | null>(null);
 
@@ -184,7 +163,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     setLoadedCatalog(null);
     setTabs([{ id: 'tab-1', title: 'query_1.sql', sql: '', isDirty: false }]);
     setActiveTabId('tab-1');
-    void dbService.getDomainSetting<{ tabs: SqlQueryTab[]; activeTabId: string }>('workbench-workspace', activeCatalog)
+    void dbService.getDomainSetting<{ tabs: SqlQueryTab[]; activeTabId: string; schemaName?:string }>('workbench-workspace', activeCatalog)
       .then(async (saved) => {
         if (!active) return;
         let workspace = saved;
@@ -199,7 +178,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         }
         if (!active) return;
         if (workspace?.tabs?.length) {
-          const cleanTabs = workspace.tabs.map((tab) => ({ ...tab, result: null }));
+          const cleanTabs = workspace.tabs.map((tab) => ({ ...tab, schemaName:tab.schemaName||workspace?.schemaName, result: null }));
           setTabs(cleanTabs);
           setActiveTabId(cleanTabs.some((tab) => tab.id === workspace!.activeTabId) ? workspace.activeTabId : cleanTabs[0].id);
         }
@@ -244,30 +223,20 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
         e.preventDefault();
-        setIsLeftCollapsed(prev => !prev);
+        setOpen('left', !open.left);
       }
       if (e.key === '?' && !['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent('open-keyboard-shortcuts'));
       }
-      if (e.key === 'Escape' && window.innerWidth < 768) {
-        if (!isRightCollapsed) {
-          e.preventDefault();
-          setIsRightCollapsed(true);
-          setTimeout(() => rightPanelTriggerRef.current?.focus(), 0);
-        } else if (!isLeftCollapsed) {
-          e.preventDefault();
-          setIsLeftCollapsed(true);
-          setTimeout(() => leftPanelTriggerRef.current?.focus(), 0);
-        }
-      }
+
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isLeftCollapsed, isRightCollapsed]);
+  }, [open.left, setOpen]);
 
   // Publish live drafts for the standalone DataFlow route before persistence debounce.
   useEffect(() => {
@@ -283,17 +252,27 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     return () => window.removeEventListener('workbench_select_tab', selectTab);
   }, [tabs]);
 
+  const latestDraft = useRef<{ catalog:string; tabs:SqlQueryTab[]; activeTabId:string; schemaName:string } | null>(null);
+  useEffect(() => {
+    if (loadedCatalog === activeCatalog) latestDraft.current = {catalog:activeCatalog,tabs:tabs.map(t=>({id:t.id,title:t.title,sql:t.sql,isDirty:t.isDirty,savedSql:t.savedSql,schemaName:t.schemaName,updatedAt:t.updatedAt})),activeTabId,schemaName:catalogContext.schema};
+  }, [tabs,activeTabId,loadedCatalog,activeCatalog,catalogContext.schema]);
+  useEffect(() => () => {
+    const draft=latestDraft.current;
+    if (draft?.catalog === activeCatalog) void persistDraftWorkspace(draft.catalog,{tabs:draft.tabs,activeTabId:draft.activeTabId,schemaName:draft.schemaName});
+  }, [activeCatalog]);
+
   // Draft SQL tabs belong to the current DuckDB catalog and travel with its file.
   useEffect(() => {
     if (loadedCatalog !== activeCatalog) return;
     const timer = setTimeout(() => {
-      void dbService.saveDomainSetting('workbench-workspace', {
-        tabs: tabs.map(t => ({ id: t.id, title: t.title, sql: t.sql, isDirty: t.isDirty, savedSql: t.savedSql })),
+      void persistDraftWorkspace(activeCatalog, {
+        tabs: tabs.map(t => ({ id: t.id, title: t.title, sql: t.sql, isDirty: t.isDirty, savedSql: t.savedSql, schemaName:t.schemaName,updatedAt:t.updatedAt })),
         activeTabId,
-      }, activeCatalog).catch((error) => console.warn('[Workbench] Draft workspace could not be saved', error));
+        schemaName: catalogContext.schema,
+      });
     }, 400);
     return () => clearTimeout(timer);
-  }, [tabs, activeTabId, activeCatalog, loadedCatalog]);
+  }, [tabs, activeTabId, activeCatalog, loadedCatalog, catalogContext.schema]);
 
   // T-06: Auto-trigger AI column profile when selectedColumnName changes (debounce 500ms)
   useEffect(() => {
@@ -515,7 +494,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       prev.map(t => {
         if (t.id !== tabId) return t;
         const savedSql = t.savedSql ?? (t.isDirty ? '' : t.sql);
-        return { ...t, sql, savedSql, isDirty: sql !== savedSql };
+        return { ...t, sql, savedSql, schemaName:catalogContext.schema, updatedAt:Date.now(), isDirty: sql !== savedSql };
       })
     );
   };
@@ -536,6 +515,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     const newTab: SqlQueryTab = {
       id: newId,
       title: customTitle || `查询 ${tabs.length + 1}`,
+      schemaName:catalogContext.schema,
+      updatedAt:Date.now(),
       sql: initialSql || '',
       savedSql: '',
       isDirty: Boolean(initialSql),
@@ -586,7 +567,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   useEffect(() => {
     if (!pendingAiPanel) return;
     const panel = pendingAiPanel;
-    setIsRightCollapsed(false);
+    setOpen('right', true);
     setRightPanelMode('ai');
     setAiSubTab(panel);
     setPendingAiPanel(null);
@@ -633,7 +614,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     // Cross-component AI panel switch event from ResultSection → WorkbenchView → AiAssistantPanel
     const handleSwitchAiPanel = (e: Event) => {
       const customEvent = e as CustomEvent<{ tab: 'explain' | 'analyze'; planFocus?: string }>;
-      setIsRightCollapsed(false);
+      setOpen('right', true);
       setRightPanelMode('ai');
       if (customEvent.detail?.tab) {
         setAiSubTab(customEvent.detail.tab);
@@ -672,7 +653,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       window.removeEventListener('workbench_switch_ai_panel', handleSwitchAiPanel);
       window.removeEventListener('workbench_tab_sql_updated', handleTabSqlUpdated);
     };
-  }, [handleAddTab, onRefreshTables, updateCatalogContext]);
+  }, [handleAddTab, onRefreshTables, updateCatalogContext, setOpen, setRightPanelMode, setAiSubTab]);
 
   const handleCloseTab = (tabId: string) => {
     if (!tabs.some(tab => tab.id === tabId)) return;
@@ -753,7 +734,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
   const handleRenameTab = (tabId: string, title: string) => {
     setTabs(prev =>
-      prev.map(t => (t.id === tabId ? { ...t, title } : t))
+      prev.map(t => (t.id === tabId ? { ...t, title, updatedAt:Date.now() } : t))
     );
   };
 
@@ -1040,11 +1021,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       {/* 3-Column Main Workspace Area */}
       <div ref={containerRef} className="sql-workbench-grid flex flex-1 min-h-0 w-full relative overflow-hidden">
         {/* Left Column: Data Explorer */}
-        {!isLeftCollapsed ? (
-          <div
-            className="sql-workbench-left h-full shrink-0 flex relative"
-            style={{ width: `${leftWidth}px` }}
-          >
+        <WorkspaceSidePanel id={leftPanelId} label="数据源" side="left" open={open.left} compact={panels.compact}
+          onClose={() => setOpen('left', false)} className="h-full shrink-0 flex relative" style={{ width: `min(${leftWidth}px, 28%)` }}>
             <DataExplorerPanel
               tables={tables}
               databaseName={catalogContext.catalog}
@@ -1069,43 +1047,25 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               onCreateView={() => window.dispatchEvent(new CustomEvent('open-create-view-modal'))}
               onUploadFile={() => window.dispatchEvent(new CustomEvent('open-import-modal'))}
               onClearWorkspace={() => window.dispatchEvent(new CustomEvent('open-clear-workspace-modal'))}
-              onClosePanel={() => setIsLeftCollapsed(true)}
+              onClosePanel={panels.compact ? undefined : () => setOpen('left', false)}
             />
             {/* Left Resizer */}
-            <div
+            {!panels.compact && <div
               onMouseDown={(e) => {
                 e.preventDefault();
                 setIsDraggingLeft(true);
               }}
               className="absolute right-0 top-0 bottom-0 w-1 bg-transparent hover:bg-monokai-border-strong cursor-col-resize max-lg:hidden z-20 transition-colors"
-            />
-          </div>
-        ) : (
-          <div className="h-full shrink-0 flex flex-col items-center py-2 px-1 border-r border-monokai-border bg-monokai-sidebar/95 select-none z-20 w-8.5">
-            <button
-              ref={leftPanelTriggerRef}
-              onClick={() => setIsLeftCollapsed(false)}
-              title="展示左侧边栏 (Ctrl+B)"
-              aria-label="展示左侧边栏"
-              className="flex items-center justify-center w-6.5 h-6.5 rounded hover:bg-monokai-elevated text-monokai-comment hover:text-monokai-yellow cursor-pointer transition-colors"
-            >
-              <PanelLeftOpen className="w-4 h-4 text-monokai-yellow" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsLeftCollapsed(false)}
-              title="点击展开数据源 (Ctrl+B)"
-              className="mt-4 flex flex-col items-center gap-1.5 cursor-pointer text-monokai-comment hover:text-monokai-fg transition-colors"
-            >
-              <Database className="w-3.5 h-3.5 text-monokai-comment hover:text-monokai-yellow" />
-              <span className="text-[10px] font-sans [writing-mode:vertical-lr] tracking-widest text-monokai-comment hover:text-monokai-yellow">数据源</span>
-            </button>
-          </div>
-        )}
+            />}
+        </WorkspaceSidePanel>
 
         {/* Center Column: SQL Workspace + Result Explorer */}
         <div className="flex flex-1 min-w-0 h-full flex-col overflow-hidden relative">
           <SqlWorkspacePanel
+            panelControls={{
+              left: <WorkspacePanelToggle ref={panels.leftTrigger} id={leftPanelId} label="数据源" side="left" open={open.left} onClick={() => setOpen('left', !open.left)} />,
+              right: <WorkspacePanelToggle ref={panels.rightTrigger} id={rightPanelId} label="检查器" side="right" open={open.right} onClick={() => setOpen('right', !open.right)} />,
+            }}
             tabs={tabs}
             activeTabId={activeTabId}
             catalogContext={catalogContext}
@@ -1141,7 +1101,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             onSelectColumn={(colName) => {
               setSelectedColumnName(colName);
               setRightPanelMode('inspector');
-              setIsRightCollapsed(false);
+              setOpen('right', true);
             }}
             onExportCsv={handleExportCsv}
             onExportParquet={handleExportParquet}
@@ -1163,12 +1123,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             aiMode={rightPanelMode === 'ai' ? aiSubTab : null}
             onCursorChange={setEditorCursor}
             onTriggerAiExplain={() => {
-              setIsRightCollapsed(false);
+              setOpen('right', true);
               setRightPanelMode('ai');
               setAiSubTab('explain');
             }}
             onTriggerAiAnalyze={() => {
-              setIsRightCollapsed(false);
+              setOpen('right', true);
               setRightPanelMode('ai');
               setAiSubTab('analyze');
             }}
@@ -1176,19 +1136,16 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         </div>
 
         {/* Right Column: AI Assistant or Column Inspector */}
-        {!isRightCollapsed ? (
-          <div
-            className="sql-workbench-right h-full shrink-0 flex relative"
-            style={{ width: `${rightWidth}px` }}
-          >
+        <WorkspaceSidePanel id={rightPanelId} label="检查器" side="right" open={open.right} compact={panels.compact}
+          onClose={() => setOpen('right', false)} className="h-full shrink-0 flex relative" style={{ width: `min(${rightWidth}px, 32%)` }}>
             {/* Right Resizer */}
-            <div
+            {!panels.compact && <div
               onMouseDown={(e) => {
                 e.preventDefault();
                 setIsDraggingRight(true);
               }}
               className="absolute left-0 top-0 bottom-0 w-1 bg-transparent hover:bg-monokai-border-strong cursor-col-resize max-lg:hidden z-20 transition-colors"
-            />
+            />}
             {rightPanelMode === 'ai' ? (
               <AiAssistantPanel
                 activeTabTitle={tabs.find(t => t.id === activeTabId)?.title || 'query.sql'}
@@ -1209,7 +1166,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   toastService.info(`已定位至 SQL 第 ${line} 行`);
                 }}
                 onRunDeepProfile={() => handleExecuteQuery(tabs.find(t => t.id === activeTabId)?.sql || '', false, true)}
-                onClose={() => setIsRightCollapsed(true)}
+                onClose={() => setOpen('right', false)}
                 selectedColumnName={selectedColumnName}
                 columnTypeMap={displayedQueryResult?.columnTypeMap}
               />
@@ -1232,39 +1189,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 onGroupByColumn={handleGroupByColumn}
                 onSortColumn={handleSortColumn}
                 onAddToSelect={handleAddToSelect}
-                onClosePanel={() => setIsRightCollapsed(true)}
+                onClosePanel={panels.compact ? undefined : () => setOpen('right', false)}
               />
             )}
-          </div>
-        ) : (
-          <div className="h-full shrink-0 flex flex-col items-center py-2 px-1 border-l border-monokai-border bg-monokai-sidebar/95 select-none z-20 w-8.5 gap-2">
-            <button
-              ref={rightPanelTriggerRef}
-              onClick={() => {
-                setIsRightCollapsed(false);
-                setRightPanelMode('inspector');
-              }}
-              title="展开列画像与属性分析"
-              aria-label="展开列画像"
-              className="flex flex-col items-center justify-center w-6.5 py-2 rounded hover:bg-monokai-elevated text-monokai-comment hover:text-monokai-yellow cursor-pointer transition-colors"
-            >
-              <PanelRight className="w-3.5 h-3.5 text-monokai-comment hover:text-monokai-yellow" />
-              <span className="text-[10px] mt-1 font-sans [writing-mode:vertical-lr] tracking-widest text-monokai-comment hover:text-monokai-yellow">列画像</span>
-            </button>
-            <button
-              onClick={() => {
-                setIsRightCollapsed(false);
-                setRightPanelMode('ai');
-              }}
-              title="展开 AI 智能助手"
-              aria-label="展开 AI 智能助手"
-              className="flex flex-col items-center justify-center w-6.5 py-2 rounded hover:bg-monokai-elevated text-monokai-comment hover:text-monokai-yellow cursor-pointer transition-colors"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-monokai-comment hover:text-monokai-yellow" />
-              <span className="text-[10px] mt-1 font-sans [writing-mode:vertical-lr] tracking-widest text-monokai-comment hover:text-monokai-yellow">AI助手</span>
-            </button>
-          </div>
-        )}
+        </WorkspaceSidePanel>
       </div>
 
       {/* Bottom Status Bar */}

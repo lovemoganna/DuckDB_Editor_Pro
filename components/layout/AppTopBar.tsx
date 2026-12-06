@@ -663,35 +663,8 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
           title="返回首页仪表盘"
           aria-label="DuckDB Studio · 返回首页仪表盘"
         >
-          {/* Logo mark */}
-          <div
-            className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-            style={{
-              background: 'linear-gradient(135deg, #10b981 0%, #06b6d4 50%, #8b5cf6 100%)',
-              boxShadow: '0 4px 12px -2px rgba(16, 185, 129, 0.4)',
-            }}
-          >
-            <span className="text-base font-black text-white drop-shadow-md">🪶</span>
-          </div>
-
-          {/* Brand text */}
-          <div className="flex flex-col items-start">
-            <span
-              className="font-semibold text-xs whitespace-nowrap tracking-tight leading-none"
-              style={{
-                background: theme === 'light'
-                  ? 'linear-gradient(135deg, #0f172a 0%, #059669 100%)'
-                  : 'linear-gradient(135deg, #ffffff 0%, #a3e635 100%)',
-                WebkitBackgroundClip: 'text',
-                WebkitTextFillColor: 'transparent',
-              }}
-            >
-              DuckDB Studio
-            </span>
-            <span className="text-[9px] font-mono tracking-widest mt-0.5" style={{ color: 'rgba(16, 185, 129, 0.7)' }}>
-              PRO
-            </span>
-          </div>
+          <div className="workspace-brand-mark"><DatabasePhosphor size={20} weight="regular" aria-hidden="true"/></div>
+          <span className="workspace-brand-name">DuckDB Studio</span>
         </button>
 
         {/* Separator */}
@@ -709,7 +682,7 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
           }}
           aria-label="业务领域大类"
         >
-          {DOMAIN_CATEGORIES.map((domain) => (
+          {activeTab===Tab.DASHBOARD?<select className="workspace-domain-select" aria-label="切换功能领域" value={activeDomain.id} onChange={event=>{const domain=DOMAIN_CATEGORIES.find(item=>item.id===event.target.value);if(domain){setSelectedDomainId(domain.id);setActiveTab(domain.defaultTab);}}}>{DOMAIN_CATEGORIES.map(domain=><option key={domain.id} value={domain.id}>{domain.label}</option>)}</select>:DOMAIN_CATEGORIES.map((domain) => (
             <DomainButton
               key={domain.id}
               domain={domain}
@@ -791,7 +764,7 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
         />
 
         {/* Database Dropdown */}
-        <div ref={dbDropdownRef} className="relative shrink-0">
+        <div ref={dbDropdownRef} className="workspace-global-database relative shrink-0">
           <button
             type="button"
             aria-expanded={showDbDropdown}

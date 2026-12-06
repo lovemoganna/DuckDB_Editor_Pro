@@ -27,36 +27,13 @@ import {
   historyKeymap,
   indentWithTab,
 } from '@codemirror/commands';
-import { sql, SQLDialect, PostgreSQL } from '@codemirror/lang-sql';
+import { duckDbLanguage } from '../services/sql/duckdbDialect';
+import { useDuckDbVocabulary } from './useDuckDbVocabulary';
 import { linter, type Diagnostic } from '@codemirror/lint';
 import { useSqlEditorStore } from './store/useSqlEditorStore';
 import { duckDBService } from '../services/duckdbService';
 import { sqlAutocompleteTheme } from '../themes/sqlAutocompleteTheme';
 import { createSqlCompletionSource } from '../services/sql/sqlCompletionEngine';
-
-// DuckDB dialect — Postgres base + DuckDB-specific keywords
-const DUCKDB_DIALECT = SQLDialect.define({
-  ...PostgreSQL.spec,
-  keywords: (PostgreSQL.spec.keywords || '').toLowerCase() + ' ' + [
-    // DuckDB-specific
-    'summarize', 'from_schema', 'load', 'install', 'import',
-    'using', 'sample', 'reservoir', 'with', 'replace', 'call',
-    'qualify', 'pivot', 'lateral', 'unnest', 'unnest_original_order',
-    'copy_to_file', 'export', 'import_database',
-    'table', 'sequence', 'macro', 'materialized', 'view',
-    'attach', 'detach', 'use', 'use_schema',
-    'pragma', 'set', 'reset',
-    'explain', 'analyze',
-    'begin', 'commit', 'rollback', 'transaction',
-    'create_schema', 'create_sequence', 'create_macro', 'create_view',
-    'create_or_replace', 'if_not_exists', 'if_exists',
-    // Table-valued functions
-    'read_csv', 'read_csv_auto', 'read_parquet', 'read_json', 'read_json_auto',
-    'read_ndjson', 'read_text', 'read_parquet_multiple_files',
-    'range', 'generate_series',
-    'information_schema', 'duckdb_tables', 'duckdb_columns',
-  ].join(' '),
-});
 
 export interface UseSqlEditorExtensionsOptions {
   /** Called when Ctrl/Cmd+Enter is pressed. */
@@ -74,77 +51,6 @@ export interface UseSqlEditorExtensionsOptions {
   /** Save query modal (Ctrl+S). */
   onSaveModal?: () => void;
 }
-
-const SQL_KEYWORDS = [
-  // DDL
-  'CREATE TABLE', 'CREATE OR REPLACE TABLE', 'CREATE VIEW', 'CREATE MATERIALIZED VIEW',
-  'CREATE SCHEMA', 'CREATE SEQUENCE', 'CREATE MACRO', 'CREATE FUNCTION',
-  'DROP TABLE', 'DROP VIEW', 'DROP SCHEMA', 'DROP SEQUENCE',
-  'ALTER TABLE', 'ALTER VIEW',
-  'INSERT INTO', 'UPDATE', 'DELETE FROM',
-  'TRUNCATE', 'VACUUM',
-  // DQL
-  'SELECT', 'FROM', 'WHERE', 'GROUP BY', 'HAVING', 'ORDER BY', 'LIMIT', 'OFFSET',
-  'JOIN', 'LEFT JOIN', 'RIGHT JOIN', 'INNER JOIN', 'FULL OUTER JOIN', 'CROSS JOIN',
-  'NATURAL JOIN', 'LATERAL JOIN',
-  'UNION', 'UNION ALL', 'INTERSECT', 'EXCEPT',
-  'WITH', 'AS', 'CASE', 'WHEN', 'THEN', 'ELSE', 'END',
-  'EXISTS', 'IN', 'BETWEEN', 'LIKE', 'ILIKE', 'SIMILAR TO',
-  'DISTINCT', 'ALL', 'ANY', 'SOME',
-  'CAST', 'TRY_CAST', 'COALESCE', 'NULLIF',
-  'TRUE', 'FALSE', 'NULL',
-  // Aggregates & window
-  'COUNT', 'SUM', 'AVG', 'MIN', 'MAX', 'ARRAY_AGG', 'STRING_AGG', 'LIST_AGG',
-  'ROW_NUMBER', 'RANK', 'DENSE_RANK', 'PERCENT_RANK', 'CUME_DIST',
-  'LAG', 'LEAD', 'FIRST_VALUE', 'LAST_VALUE', 'NTH_VALUE',
-  'OVER', 'PARTITION BY', 'ROWS BETWEEN', 'RANGE BETWEEN',
-  'UNBOUNDED PRECEDING', 'UNBOUNDED FOLLOWING', 'CURRENT ROW',
-  // DuckDB special
-  'SUMMARIZE', 'SAMPLE', 'TABLESAMPLE',
-  'COPY', 'EXPORT',
-  // Table-valued functions
-  'read_csv', 'read_csv_auto', 'read_parquet', 'read_json', 'read_json_auto',
-  'range', 'generate_series',
-];
-
-const DUCKDB_FUNCTIONS = [
-  {
-    label: 'read_csv_auto',
-    type: 'function',
-    detail: 'read_csv_auto(file_path)',
-    info: '自动检测 CSV 文件的 schema 并读取为表。\n示例: SELECT * FROM read_csv_auto(\'data.csv\');'
-  },
-  {
-    label: 'read_parquet',
-    type: 'function',
-    detail: 'read_parquet(file_path)',
-    info: '读取单或多个 Parquet 文件。\n示例: SELECT * FROM read_parquet(\'data.parquet\');'
-  },
-  {
-    label: 'read_json_auto',
-    type: 'function',
-    detail: 'read_json_auto(file_path)',
-    info: '自动检测 JSON/NDJSON 格式并读取。\n示例: SELECT * FROM read_json_auto(\'data.json\');'
-  },
-  {
-    label: 'read_ndjson',
-    type: 'function',
-    detail: 'read_ndjson(file_path)',
-    info: '读取换行分隔的 JSON 文件。\n示例: SELECT * FROM read_ndjson(\'data.ndjson\');'
-  },
-  {
-    label: 'range',
-    type: 'function',
-    detail: 'range(start, end, step)',
-    info: '生成数值序列。等同于 PostgreSQL 的 generate_series。\n示例: SELECT * FROM range(1, 10);'
-  },
-  {
-    label: 'SUMMARIZE',
-    type: 'keyword',
-    detail: 'SUMMARIZE table_name',
-    info: '计算表中每一列的统计数据（类型、最小值、最大值、缺失值等）。\n示例: SUMMARIZE my_table;'
-  }
-];
 
 function getTableAliases(sqlText: string): Record<string, string> {
   const aliases: Record<string, string> = {};
@@ -214,7 +120,6 @@ function buildSqlLinter(schemaTree: Record<string, { name: string; type: string 
 
     // 2. Validate FROM and JOIN tables (excluding DuckDB TVFs like read_csv_auto, read_parquet)
     const tableRegex = /(?:from|join)\s+([a-zA-Z0-9_.]+)/gi;
-    const tvfList = new Set(['read_csv', 'read_csv_auto', 'read_parquet', 'read_json', 'read_json_auto', 'range', 'generate_series']);
 
     while ((match = tableRegex.exec(docText)) !== null) {
       const fullTableName = match[1];
@@ -230,7 +135,7 @@ function buildSqlLinter(schemaTree: Record<string, { name: string; type: string 
       }
 
       // Check if it is a TVF, schema table, or CTE
-      if (!tvfList.has(tableOnly) && !schemaTables.has(tableNameClean) && !schemaTables.has(tableOnly) && !cteNames.has(tableOnly)) {
+      if (!/^\s*\(/.test(docText.slice(end)) && !schemaTables.has(tableNameClean) && !schemaTables.has(tableOnly) && !cteNames.has(tableOnly)) {
         diagnostics.push({
           from: start,
           to: end,
@@ -290,6 +195,7 @@ function buildSqlLinter(schemaTree: Record<string, { name: string; type: string 
  */
 export function useSqlEditorExtensions(options: UseSqlEditorExtensionsOptions = {}) {
   const schemaTree = useSqlEditorStore((s) => s.schemaTree);
+  const vocabulary = useDuckDbVocabulary();
 
   const extensions = useMemo(() => {
     const executeKey = options.onExecute
@@ -309,11 +215,6 @@ export function useSqlEditorExtensions(options: UseSqlEditorExtensionsOptions = 
       : [];
 
     // Convert schemaTree (Record<string, ColumnInfo[]>) to Record<string, string[]> for native SQL config
-    const formattedSchema: Record<string, string[]> = {};
-    for (const [table, cols] of Object.entries(schemaTree)) {
-      formattedSchema[table] = cols.map(c => c.name ?? String(c));
-    }
-
     const historyKeys = options.onNavigateHistory
       ? ([
           {
@@ -495,13 +396,10 @@ export function useSqlEditorExtensions(options: UseSqlEditorExtensionsOptions = 
         : []),
     ];
 
-    const completionSource = createSqlCompletionSource(() => schemaTree as any);
+    const completionSource = createSqlCompletionSource(() => schemaTree, vocabulary);
 
     return [
-      sql({
-        dialect: DUCKDB_DIALECT,
-        schema: formattedSchema
-      }),
+      duckDbLanguage(vocabulary),
       autocompletion({
         override: [completionSource],
         defaultKeymap: true,
@@ -524,7 +422,7 @@ export function useSqlEditorExtensions(options: UseSqlEditorExtensionsOptions = 
         indentWithTab
       ]),
     ];
-  }, [schemaTree, options.onExecute, options.onCancel, options.onNavigateHistory, options.onFormatSql, options.onClear, options.onMaterialize, options.onSaveModal]);
+  }, [schemaTree, vocabulary, options.onExecute, options.onCancel, options.onNavigateHistory, options.onFormatSql, options.onClear, options.onMaterialize, options.onSaveModal]);
 
   return extensions;
 }

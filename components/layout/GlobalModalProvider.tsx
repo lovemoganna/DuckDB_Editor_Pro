@@ -1,10 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Notification, Tab } from '../../types';
 import { CreateTableModal } from '../CreateTableModal';
 import { CreateViewModal } from '../CreateViewModal';
 import { ClearWorkspaceModal } from '../ClearWorkspaceModal';
 import { DuplicateTableModal } from '../DuplicateTableModal';
 import { RowDetailPanel } from '../RowDetailPanel';
+import {ModalShell} from '../ui/Workbench';
+import {toastService} from '../../services/toastService';
+import {openImportedTable,type ImportedTableRef} from '../../services/importNavigation';
 import { DeferredTool } from '../ui/DeferredTool';
 const SettingsModal = React.lazy(() => import('../SettingsModal').then(module => ({ default: module.SettingsModal })));
 const ImportWizard = React.lazy(() => import('../ImportWizard').then(module => ({ default: module.ImportWizard })));
@@ -85,11 +88,27 @@ export const GlobalModalProvider: React.FC<GlobalModalProviderProps> = ({
   handleImportWorkspace,
 }) => {
   const { confirm } = useConfirmDialog();
+  const [importChoice,setImportChoice]=useState<{tables:ImportedTableRef[];mode:'data'|'analysis'}|null>(null);
+  const [opening,setOpening]=useState<ImportedTableRef|null>(null);
+  const openingLock=useRef(false);
+  const openImportTarget=async (target:ImportedTableRef,mode:'data'|'analysis')=>{
+    if(openingLock.current)return;
+    openingLock.current=true;setOpening(target);
+    try {await openImportedTable(target,mode);setImportChoice(null);}
+    catch(error) {toastService.show('无法打开导入数据','error',error instanceof Error?error.message:String(error),12000,[{label:'重试打开',onClick:()=>void openImportTarget(target,mode)}]);}
+    finally {openingLock.current=false;setOpening(null);}
+  };
+  const chooseImportTarget=(tables:ImportedTableRef[],mode:'data'|'analysis')=>{
+    if(openingLock.current)return;
+    if(tables.length===1)void openImportTarget(tables[0],mode);
+    else if(tables.length>1)setImportChoice({tables,mode});
+  };
   const [showWorkspaceBackupModal, setShowWorkspaceBackupModal] = useState(false);
   const [showCreateViewModal, setShowCreateViewModal] = useState(false);
   const [showClearWorkspaceModal, setShowClearWorkspaceModal] = useState(false);
   const showProjectManagerModal = useAppStore((state) => state.showProjectManagerModal);
   const setShowProjectManagerModal = useAppStore((state) => state.setShowProjectManagerModal);
+  const [importFile, setImportFile] = useState<File | null>(null);
   const [currentProject, setCurrentProject] = useState<string | null>(null);
 
   useEffect(() => {
@@ -98,7 +117,11 @@ export const GlobalModalProvider: React.FC<GlobalModalProviderProps> = ({
     const handleOpenSettings = () => setShowSettingsModal(true);
     const handleOpenCreateView = () => setShowCreateViewModal(true);
     const handleOpenCreateTable = () => setShowCreateModal(true);
-    const handleOpenImport = () => setShowImportModal(true);
+    const handleOpenImport = (event: Event) => {
+      const file = (event as CustomEvent<{file?:File}>).detail?.file;
+      setImportFile(file instanceof File ? file : null);
+      setShowImportModal(true);
+    };
     const handleOpenClearWorkspace = () => setShowClearWorkspaceModal(true);
     const handleOpenProjectManager = () => setShowProjectManagerModal(true);
 
@@ -260,12 +283,23 @@ export const GlobalModalProvider: React.FC<GlobalModalProviderProps> = ({
         onImportWorkspaceSuccess={refreshTables}
       />
       </DeferredTool>
-      <DeferredTool open={showImportModal} onClose={() => setShowImportModal(false)}><ImportWizard
+      {opening&&!importChoice&&<div role="status" className="fixed bottom-6 right-6 z-[9999] max-w-[calc(100vw-32px)] rounded border border-monokai-border bg-monokai-sidebar px-4 py-3 text-sm shadow-xl">正在打开 {opening.catalog}.{opening.schema}.{opening.table}…</div>}
+      <ModalShell open={!!importChoice} title="选择本次导入的数据表" onClose={()=>setImportChoice(null)}>
+        <p className="text-sm text-monokai-fg-muted mb-3">选择要{importChoice?.mode==='analysis'?'分析':'查看'}的数据表。</p>
+        {opening&&<p role="status" className="text-sm text-monokai-accent mb-3">正在恢复数据范围并打开 {opening.table}…</p>}
+        <div className="flex flex-col gap-2 max-h-80 overflow-y-auto" aria-busy={!!opening}>{importChoice?.tables.map(target=><button type="button" key={JSON.stringify(target)} disabled={!!opening} className="disabled:opacity-50 text-left p-3 rounded border border-monokai-border hover:bg-monokai-hover focus-visible:outline focus-visible:outline-2" onClick={()=>void openImportTarget(target,importChoice.mode)}>{target.catalog}.{target.schema}.{target.table}</button>)}</div>
+      </ModalShell>
+      <DeferredTool open={showImportModal} onClose={() => {setShowImportModal(false);setImportFile(null);}}><ImportWizard
         isOpen={showImportModal}
-        onClose={() => setShowImportModal(false)}
+        initialFile={importFile}
+        importActions={tables=>[
+          {label:'查看数据',onClick:()=>chooseImportTarget(tables,'data')},
+          {label:'开始分析',onClick:()=>chooseImportTarget(tables,'analysis')},
+        ]}
+        onClose={() => {setShowImportModal(false);setImportFile(null);}}
         onImportComplete={async (createdTables?: string[]) => {
           await refreshTables();
-          if (createdTables && createdTables.length > 0) {
+          if (createdTables && createdTables.length === 1) {
             handleTableSelect(createdTables[0]);
             useAppStore.getState().setActiveTab(Tab.DATA);
           }

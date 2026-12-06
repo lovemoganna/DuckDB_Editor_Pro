@@ -6,6 +6,7 @@ import { useSqlEditorStore } from '../../hooks/store/useSqlEditorStore';
 describe('QueryExecutionService', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.spyOn(duckDBService, 'getCurrentCatalogAndSchema').mockImplementation(async()=>({catalog:duckDBService.getRuntimeInfo().currentDatabase!,schema:'sales'}));
   });
 
   it('does not publish an old database result after the current database changes', async () => {
@@ -51,6 +52,7 @@ describe('QueryExecutionService', () => {
       'test.sql'
     );
 
+    expect(useSqlEditorStore.getState().history[0]).toMatchObject({schemaName:'sales',title:'test.sql',status:'success'});
     expect(task.status).toBe('success');
     expect(snapshot).toBeDefined();
     expect(snapshot?.columns).toEqual(['num', 'title']);
@@ -75,6 +77,7 @@ describe('QueryExecutionService', () => {
       'error.sql'
     );
 
+    expect(useSqlEditorStore.getState().history[0]).toMatchObject({schemaName:'sales',title:'error.sql',status:'error'});
     expect(task.status).toBe('failed');
     expect(task.error).toContain('non_existent does not exist');
     expect(task.errorLine).toBe(1);

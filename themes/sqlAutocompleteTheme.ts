@@ -120,6 +120,12 @@ export const sqlAutocompleteTheme: Extension = EditorView.theme({
     borderColor: 'color-mix(in srgb, var(--monokai-purple) 40%, transparent) !important',
   },
   '.cm-completionIcon-function::after': { content: '"FUNC" !important' },
+  '.cm-completionIcon-type': {
+    backgroundColor: 'color-mix(in srgb, var(--monokai-cyan) 18%, transparent) !important',
+    color: 'var(--monokai-cyan) !important',
+    borderColor: 'color-mix(in srgb, var(--monokai-cyan) 40%, transparent) !important',
+  },
+  '.cm-completionIcon-type::after': { content: '"TYPE" !important' },
 
   '.cm-completionIcon-text': {
     backgroundColor: 'color-mix(in srgb, var(--monokai-orange) 18%, transparent) !important',
