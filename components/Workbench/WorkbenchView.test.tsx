@@ -77,9 +77,9 @@ describe('WorkbenchView BRD v1.0 & Ultimate Mockup Architecture', () => {
     expect(screen.getByText('流程图')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'AI 解释' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'AI 分析' })).toBeTruthy();
-    // 运行选中 / 执行计划 live under Run menu (no duplicate primary buttons)
+    // Script execution, stepping and explain are available in the Run menu.
     fireEvent.click(screen.getByRole('button', { name: '更多执行选项' }));
-    expect(screen.getByText('运行选中')).toBeTruthy();
+    expect(screen.getByText('下一步')).toBeTruthy();
     expect(screen.getAllByText('执行计划').length).toBeGreaterThan(0);
 
     // 3. Result Section & Subtabs

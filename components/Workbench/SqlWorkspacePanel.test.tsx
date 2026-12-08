@@ -96,7 +96,7 @@ describe('SqlWorkspacePanel MECE Toolbar & Flowchart Interaction Tests', () => {
     render(<SqlWorkspacePanel {...defaultProps} isDataFlowActive={false} />);
 
     // Zone 1: Core Execution — Run button and stop
-    expect(screen.getByTitle('运行全文 (Ctrl+Enter)')).toBeInTheDocument();
+    expect(screen.getByTitle('运行选区或当前语句 (Ctrl+Enter)')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '更多执行选项' })).toBeInTheDocument();
     // Stop button (disabled when not running) has title "无正在执行的查询"
     expect(screen.getByTitle('无正在执行的查询')).toBeInTheDocument();

@@ -96,12 +96,17 @@ vi.mock('./skill/skillHistoryStorage', () => ({
   clearSkillHistory: vi.fn(),
 }));
 
-const { mockGenerateSql } = vi.hoisted(() => ({
+const { mockGenerateSql, mockQuery } = vi.hoisted(() => ({
   mockGenerateSql: vi.fn().mockResolvedValue('SELECT * FROM users'),
+  mockQuery: vi.fn().mockResolvedValue([]),
 }));
 
 vi.mock('./aiService', () => ({
   aiService: { generateSql: mockGenerateSql },
+}));
+
+vi.mock('./duckdbService', () => ({
+  duckDBService: { query: mockQuery },
 }));
 
 // ============================================================
@@ -187,9 +192,12 @@ describe('SkillExecutor.execute — generator resolution', () => {
 
   it('falls back to AI when no generator or execute is available', async () => {
     mockGenerateSql.mockClear();
+    mockQuery.mockClear();
     const result = await skillExecutor.execute(makeRequest('mock-no-generator'));
     expect(result.success).toBe(true);
-    expect(mockGenerateSql).toHaveBeenCalled();
+    expect(result.sql).toBe('SELECT * FROM users');
+    expect(mockGenerateSql).toHaveBeenCalledTimes(1);
+    expect(mockQuery).toHaveBeenCalledExactlyOnceWith('EXPLAIN SELECT * FROM users');
   });
 });
 

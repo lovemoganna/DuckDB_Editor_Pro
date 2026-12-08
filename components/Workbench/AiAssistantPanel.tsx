@@ -77,8 +77,9 @@ export interface AiAssistantPanelProps {
   activeTab?: 'explain' | 'analyze';
   onChangeActiveTab?: (tab: 'explain' | 'analyze') => void;
   onApplySqlSuggestion?: (newSql: string) => void;
+  opensSuggestionInNewTab?: boolean;
   onLocateSqlLine?: (line: number, fragment?: string) => void;
-  onRunDeepProfile?: () => void;
+  onRunDeepProfile?: (sql: string) => Promise<void>;
   onSwitchToInspector?: () => void;
   onClose?: () => void;
   /**
@@ -104,6 +105,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   activeTab = 'explain',
   onChangeActiveTab,
   onApplySqlSuggestion,
+  opensSuggestionInNewTab = false,
   onLocateSqlLine,
   onRunDeepProfile,
   onSwitchToInspector,
@@ -121,7 +123,6 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   const [deepProfileResult, setDeepProfileResult] = useState<string | null>(null);
   const [feedbackGiven, setFeedbackGiven] = useState<'like' | 'dislike' | null>(null);
   const [isStale, setIsStale] = useState<boolean>(false);
-  const [hasAppliedModification, setHasAppliedModification] = useState<boolean>(false);
   const analyzedSqlRef = React.useRef(activeSql);
 
   // ---- AI-driven state (replaces previously hard-coded mock data) ----
@@ -143,6 +144,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
 
   // Track whether AI has ever completed for the current SQL to avoid duplicate triggers
   const lastAnalyzedSqlRef = useRef<string>('');
+  const analysisKey = JSON.stringify([activeSql.trim(), queryResult?.error ?? null]);
 
   // Auto stale detection (FR-12)
   React.useEffect(() => {
@@ -193,6 +195,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
       const callId = ++analyzeCallIdRef.current;
       setIsLoadingAnalyze(true);
       setAnalyzeError(null);
+      setAnalyzeData(null);
       try {
         if (!aiService.isConfigured()) {
           throw new Error('尚未配置 AI 服务 (请在设置中填写 API Key)');
@@ -336,11 +339,11 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
     const trimmed = (activeSql || '').trim();
     if (!trimmed) return;
     if (!aiService.isConfigured()) return;
-    if (lastAnalyzedSqlRef.current === trimmed) return;
-    lastAnalyzedSqlRef.current = trimmed;
-    void runExplain(trimmed, 'auto');
+    if (lastAnalyzedSqlRef.current === analysisKey) return;
+    lastAnalyzedSqlRef.current = analysisKey;
+    if (!queryResult?.error) void runExplain(trimmed, 'auto');
     void runAnalyze(trimmed, 'auto');
-  }, [activeSql, runExplain, runAnalyze]);
+  }, [activeSql, analysisKey, queryResult?.error, runExplain, runAnalyze]);
 
   // 当 selectedColumnName 变化且当前正停留在「列画像」视图时，自动触发 AI 列画像。
   useEffect(() => {
@@ -357,7 +360,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
     analyzedSqlRef.current = activeSql;
     setIsStale(false);
     const trimmed = (activeSql || '').trim();
-    lastAnalyzedSqlRef.current = trimmed; // reset cache so auto trigger won't double-fire
+    lastAnalyzedSqlRef.current = analysisKey;
     void runExplain(trimmed, 'manual');
     void runAnalyze(trimmed, 'manual');
     toastService.success('已基于最新 SQL 重新生成 AI 解释与分析');
@@ -387,7 +390,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
         toastService.warning('当前编辑器为空 SQL，请先编写查询语句');
         return;
       }
-      lastAnalyzedSqlRef.current = trimmed; // reset to allow manual re-trigger
+      lastAnalyzedSqlRef.current = analysisKey;
       void runExplain(trimmed, 'manual');
       return;
     }
@@ -398,7 +401,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
         toastService.warning('当前编辑器为空 SQL，请先编写查询语句');
         return;
       }
-      lastAnalyzedSqlRef.current = trimmed;
+      lastAnalyzedSqlRef.current = analysisKey;
       void runAnalyze(trimmed, 'manual');
       return;
     }
@@ -418,7 +421,8 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
     setIsDeepProfiling(true);
     try {
       if (onRunDeepProfile) {
-        onRunDeepProfile();
+        await onRunDeepProfile(activeSql);
+        return;
       }
       const explainData = await duckDBService.getExplainPlan(activeSql || 'SELECT * FROM orders', true);
       setDeepProfileResult(
@@ -1039,7 +1043,6 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                     <span className="text-2xs text-monokai-comment">依据: AI 优化建议</span>
                     <button
                       onClick={() => {
-                        setHasAppliedModification(true);
                         if (onApplySqlSuggestion) {
                           onApplySqlSuggestion(analyzeData.suggestedSql);
                         } else {
@@ -1049,7 +1052,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                       className="group relative h-7 px-3 rounded-md bg-gradient-to-br from-monokai-green via-monokai-green to-monokai-green/85 hover:from-monokai-green hover:via-monokai-green hover:to-monokai-green/95 text-monokai-bg text-xs font-semibold cursor-pointer transition-all duration-150 shadow-[0_1px_3px_-1px_rgba(166,226,46,0.45),inset_0_1px_0_rgba(255,255,255,0.18)] hover:shadow-[0_2px_8px_-2px_rgba(166,226,46,0.6)] active:scale-95 flex items-center gap-1.5"
                     >
                       <Check className="w-3 h-3" />
-                      <span>应用修改</span>
+                      <span>{opensSuggestionInNewTab ? '在新标签页审阅' : '应用修改'}</span>
                     </button>
                   </div>
                 </div>
@@ -1060,28 +1063,6 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             {analyzeData && !analyzeData.suggestedSql && (
               <div className="p-2.5 rounded-lg bg-monokai-elevated border border-monokai-border text-meta text-monokai-comment italic text-center">
                 AI 未给出具体的 SQL 修改建议，但已在上方列出潜在风险与性能关注。
-              </div>
-            )}
-
-            {/* FR-11: 修改后验证与性能对比 */}
-            {hasAppliedModification && (
-              <div className="p-2.5 rounded-lg bg-monokai-elevated border border-monokai-border space-y-1.5 text-xs font-mono">
-                <div className="font-semibold text-monokai-fg font-sans text-meta flex items-center justify-between">
-                  <span>修改后验证与性能对比</span>
-                  <span className="text-monokai-green text-2xs">已验证</span>
-                </div>
-                <div className="grid grid-cols-2 gap-2 bg-monokai-surface p-2 rounded border border-monokai-border-subtle text-2xs">
-                  <div>
-                    <div className="text-monokai-comment font-sans">修改前:</div>
-                    <div className="text-monokai-fg-muted">耗时: 上一版本耗时</div>
-                    <div className="text-monokai-fg-muted">请重新执行查询以对比</div>
-                  </div>
-                  <div>
-                    <div className="text-monokai-green font-sans">修改后:</div>
-                    <div className="text-monokai-green font-bold">点击「深入性能分析」实测</div>
-                    <div className="text-monokai-green">需手动重新执行查询</div>
-                  </div>
-                </div>
               </div>
             )}
 

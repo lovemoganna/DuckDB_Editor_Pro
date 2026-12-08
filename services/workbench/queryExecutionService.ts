@@ -16,7 +16,8 @@ import { querySnapshotManager } from './querySnapshotManager';
 import { useSqlEditorStore } from '../../hooks/store/useSqlEditorStore';
 import { useAppStore } from '../../hooks/store/useAppStore';
 import { useWorkflowStore } from '../dataflow/workflowStore';
-import {splitSqlScript} from '../dataflow/sqlStructure';
+import { sourceSpan, splitSqlScript, SqlStructureError } from '../dataflow/sqlStructure';
+import { hashSql } from '../dataflow/sqlHash';
 import type { ScriptExecutionContext } from '../dataflow/sqlScriptExecution';
 
 export class QueryExecutionService {
@@ -68,7 +69,7 @@ export class QueryExecutionService {
     const runtime = duckDBService.getRuntimeInfo();
     const databaseName = runtime.currentDatabase;
     const contextRevision = runtime.databaseContextRevision;
-    const sessionContextChange=splitSqlScript(sql).some(s=>['USE','DETACH'].includes(s.tokens[0]?.upper));
+    let sessionContextChange = false;
     const sameContext = () => {
       const current = duckDBService.getRuntimeInfo();
       return (sessionContextChange||current.currentDatabase === databaseName) && current.databaseContextRevision === contextRevision;
@@ -95,14 +96,29 @@ export class QueryExecutionService {
     const limitClause = limitMatch ? parseInt(limitMatch[1], 10) : undefined;
 
     let schemaName: string | undefined;
+    const context = options?.executionContext || { tabId, documentSql: sql, baseOffset: 0 };
     try {
+      const statements = splitSqlScript(sql);
+      const changesScope = statements.some(({ tokens }) => tokens[0]?.upper === 'USE'
+        || (tokens[0]?.upper === 'SET' && tokens.some(token => ['SCHEMA', 'SEARCH_PATH'].includes(token.upper))));
+      if (changesScope && statements.length > 1) {
+        throw new Error('请先单独执行改变数据库或 Schema 的语句，再在新范围内执行查询');
+      }
+      sessionContextChange = changesScope || statements.some(statement => statement.tokens[0]?.upper === 'DETACH');
+      if ((options?.explain || options?.isProfile) && statements.length !== 1) {
+        throw new Error('执行计划仅支持一条 SQL，请先选中要分析的语句');
+      }
       const scope = await duckDBService.getCurrentCatalogAndSchema();
       if (cancelToken.signal.aborted || !sameContext() || scope.catalog !== databaseName) { task.status = 'cancelled'; return { task }; }
       schemaName = scope.schema;
-      const context = options?.executionContext || { tabId, documentSql: sql, baseOffset: 0 };
       let bindingVersion=useWorkflowStore.getState().bindingVersion;
-      if (!options?.explain && !options?.isProfile){const sync=useWorkflowStore.getState().syncFromSql(context.documentSql, tabTitle, false, tabId);bindingVersion=useWorkflowStore.getState().bindingVersion;await sync;}
-      const execRes = await duckDBService.queryWithMetadata(finalSql, options?.explain || options?.isProfile ? undefined : { ...context, bindingVersion, signal: cancelToken.signal });
+      if (!options?.explain && !options?.isProfile && !context.inspectionSpan){const sync=useWorkflowStore.getState().syncFromSql(context.documentSql, tabTitle, false, tabId);bindingVersion=useWorkflowStore.getState().bindingVersion;await sync;}
+      const execRes = options?.isProfile
+        ? await duckDBService.queryWithMetadata(finalSql, undefined, sql)
+        : await duckDBService.queryWithMetadata(finalSql, options?.explain ? undefined : {
+          ...context, bindingVersion, signal: cancelToken.signal, validateScope: sameContext,
+          expectedScope: sessionContextChange ? undefined : scope,
+        });
       const duration = performance.now() - startTime;
 
       if (execRes.error) {
@@ -171,6 +187,16 @@ export class QueryExecutionService {
       const duration = performance.now() - startTime;
       const errorMsg = err.message || String(err);
       if (cancelToken.signal.aborted) { task.status = 'cancelled'; task.duration = duration; return { task }; }
+
+      if (err instanceof SqlStructureError && sameContext()) {
+        const start = context.baseOffset + err.offset;
+        const end = Math.min(context.documentSql.length, start + 1);
+        context.onStatement?.({
+          runId: taskId, tabId, documentVersion: hashSql(context.documentSql), connectionId: databaseName,
+          statementId: `sql-structure:${start}`, sourceSpan: sourceSpan(context.documentSql, start, end),
+          sql, status: 'failed', durationMs: duration, error: errorMsg,
+        });
+      }
 
       // Parse DuckDB error line and column if available
       const lineMatch = errorMsg.match(/LINE\s+(\d+)/i);

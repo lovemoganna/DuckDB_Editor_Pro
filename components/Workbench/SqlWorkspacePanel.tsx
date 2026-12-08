@@ -1,3 +1,7 @@
+import { Prec } from '@codemirror/state';
+import { inspectionReadSet, planSqlInspections, statementAtCursor, statementsForEditor, type SqlInspection } from '../../services/workbench/sqlDebugger';
+import type { StatementExecutionEvent } from '../../services/dataflow/sqlScriptExecution';
+import { showSqlStage, sqlDebuggerExtension } from './sqlDebuggerExtension';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Play,
@@ -107,7 +111,14 @@ interface SqlWorkspacePanelProps {
   onRenameTab: (tabId: string, title: string) => void;
   onTabSaved?: (tabId: string, sql: string, catalog: string) => void;
   onExecuteQuery: (sql: string, explain?: boolean, isProfile?: boolean) => Promise<void>;
-  onExecuteSelection: (selectedSql?: string, baseOffset?: number) => Promise<void>;
+  onExecuteSelection: (selectedSql?: string, baseOffset?: number, document?: string, readOnly?: boolean) => Promise<void>;
+  onInspectSql?: (stage: SqlInspection, document: string) => Promise<void>;
+  debugStages?: StatementExecutionEvent[];
+  activeStage?: StatementExecutionEvent;
+  stageStale?: boolean;
+  stageSourceStale?: boolean;
+  stopping?: boolean;
+  onSelectDebugStage?: (id: string) => void;
   onStopQuery: () => void;
   isRunning: boolean;
   activeQueryResult: QueryResult | null;
@@ -154,6 +165,13 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
   onTabSaved,
   onExecuteQuery,
   onExecuteSelection,
+  onInspectSql,
+  debugStages,
+  activeStage,
+  stageStale,
+  stageSourceStale,
+  stopping,
+  onSelectDebugStage,
   onStopQuery,
   isRunning,
   activeQueryResult,
@@ -229,7 +247,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
   const [editorFontSize, setEditorFontSize] = useState<number>(() => {
     const saved = localStorage.getItem('workbench_editor_font_size');
     const parsed = Number(saved);
-    return saved && Number.isFinite(parsed) ? Math.max(10, Math.min(20, parsed)) : 13;
+    return saved && Number.isFinite(parsed) ? Math.max(10, Math.min(20, parsed)) : 10;
   });
 
   const [isDraggingDivider, setIsDraggingDivider] = useState<boolean>(false);
@@ -293,15 +311,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
   }, [activeSqlRange]);
 
   // Extract selected SQL from CodeMirror
-  const getSelectedSql = (): string => {
-    const view = cmRef.current?.view;
-    if (!view) return '';
-    const selection = view.state.selection.main;
-    if (!selection.empty) {
-      return view.state.sliceDoc(selection.from, selection.to);
-    }
-    return '';
-  };
+
 
   // Align CodeMirror with design-token SQL editor font stack
   const uiTheme = useUiTheme(state => state.theme);
@@ -385,6 +395,30 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
     return createSqlCompletionSource(() => schemaTree, vocabulary);
   }, [schemaTree, vocabulary]);
 
+  const executionCommands = useRef({ run: () => {}, all: () => {} });
+  const debugActions = useRef({ onExecuteSelection, onInspectSql, isRunning });
+  debugActions.current = { onExecuteSelection, onInspectSql, isRunning };
+  const debugExtension = useMemo(() => sqlDebuggerExtension(
+    (sql, offset, document) => {
+      if (!debugActions.current.isRunning) void debugActions.current.onExecuteSelection(sql, offset, document);
+    },
+    (stage, document) => {
+      if (!debugActions.current.isRunning) void debugActions.current.onInspectSql?.(stage, document);
+    },
+  ), []);
+  useEffect(() => {
+    const view = cmRef.current?.view;
+    if (!view) return;
+    const error = activeStage?.status === 'failed';
+    view.dispatch({
+      effects: [
+        showSqlStage.of(activeStage && !stageSourceStale ? { span: activeStage.sourceSpan, error } : null),
+        ...(error && !stageSourceStale && activeStage.sourceSpan.start <= view.state.doc.length
+          ? [EditorView.scrollIntoView(activeStage.sourceSpan.start)] : []),
+      ],
+    });
+  }, [activeStage, stageSourceStale, activeTabId]);
+
   // Combined CodeMirror 6 Extensions for SQL Editor with custom Autocomplete
   const editorExtensions = useMemo(() => {
     return [
@@ -396,6 +430,10 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
         activateOnTyping: true,
       }),
       // M-n / M-p (Alt-n / Alt-p): move autocomplete selection like Emacs
+      Prec.highest(keymap.of([
+        { key: 'Mod-Enter', run: () => { executionCommands.current.run(); return true; } },
+        { key: 'Mod-Shift-Enter', run: () => { executionCommands.current.all(); return true; } },
+      ])),
       keymap.of([
         { key: 'Alt-n', run: moveCompletionSelection(true) },
         { key: 'Alt-p', run: moveCompletionSelection(false) },
@@ -404,17 +442,64 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
       editorThemeExtension,
       dataFlowHighlightTheme,
       highlightLineField,
+      debugExtension,
     ];
-  }, [vocabulary, sqlCompletionSource, editorThemeExtension, dataFlowHighlightTheme]);
+  }, [vocabulary, sqlCompletionSource, editorThemeExtension, dataFlowHighlightTheme, debugExtension]);
+
+  const editorDocument = () => cmRef.current?.view?.state.doc.toString() ?? activeTab?.sql ?? '';
+
+  const focusedSql = (document: string) => {
+    const selection = cmRef.current?.view?.state.selection.main;
+    if (selection && !selection.empty) {
+      return { sql: document.slice(selection.from, selection.to), offset: selection.from };
+    }
+    const statement = statementAtCursor(document, selection?.head ?? 0);
+    return statement && { sql: statement.sql, offset: statement.sourceSpan.start };
+  };
 
   const handleRunSelection = () => {
-    const selected = getSelectedSql();
-    if (selected) {
-      onExecuteSelection(selected, cmRef.current?.view?.state.selection.main.from || 0);
-    } else {
-      toastService.info('未选中文本，已自动执行当前全文 (Ctrl+Enter)');
-      onExecuteQuery(activeTab?.sql || '');
+    if (isRunning) return;
+    const document = editorDocument();
+    const target = focusedSql(document);
+    if (target) void onExecuteSelection(target.sql, target.offset, document);
+    else if (document.trim()) toastService.info('没有可执行的完整 SQL 语句，请检查编辑器内容');
+  };
+
+  const inspectPlan = (profile: boolean) => {
+    const target = focusedSql(editorDocument());
+    if (target?.sql.trim()) void onExecuteQuery(target.sql, true, profile);
+  };
+
+  const runAllSql = () => {
+    const document = editorDocument();
+    if (!isRunning && document.trim()) void onExecuteSelection(document, 0, document);
+  };
+
+  executionCommands.current = { run: handleRunSelection, all: runAllSql };
+
+  const nextDebugStep = () => {
+    if (isRunning) return;
+    const document = editorDocument();
+    const completed = new Map(stageSourceStale ? [] : debugStages?.filter(stage => stage.status === 'success' && !stage.rolledBack).map(stage => [stage.statementId, stage.sql]));
+    const inspections = planSqlInspections(document);
+    for (const statement of statementsForEditor(document)) {
+      const nextInspection = inspections.find(stage =>
+        stage.span.start >= statement.sourceSpan.start && stage.span.end <= statement.sourceSpan.end
+        && stage.sql && !completed.has(stage.id));
+      if (nextInspection) {
+        void onInspectSql?.(nextInspection, document);
+        return;
+      }
+      if (completed.get(statement.id) === statement.sql) continue;
+      try { inspectionReadSet(statement.sql); }
+      catch {
+        toastService.info('此语句需要通过「运行」显式执行');
+        return;
+      }
+      void onExecuteSelection(statement.sql, statement.sourceSpan.start, document, true);
+      return;
     }
+    toastService.info('当前脚本的可执行阶段已完成');
   };
 
   const [tabContextMenu, setTabContextMenu] = useState<{
@@ -639,12 +724,12 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
       // Ctrl+E → Explain plan (export is Ctrl+Shift+E in ResultSection)
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'e') {
         e.preventDefault();
-        void onExecuteQuery(activeTab?.sql || '', true, false);
+        inspectPlan(false);
       }
       // Ctrl+Shift+A → EXPLAIN ANALYZE (深度剖析)
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
         e.preventDefault();
-        void onExecuteQuery(activeTab?.sql || '', true, true);
+        inspectPlan(true);
       }
       // Alt+D or Ctrl+Alt+D: toggle flowchart
       if (e.altKey && e.key.toLowerCase() === 'd') {
@@ -870,19 +955,6 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                 }
               }
             }}
-            onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                e.preventDefault();
-                if (e.shiftKey) {
-                  handleRunSelection();
-                } else {
-                  onExecuteQuery(activeTab?.sql || '');
-                  if (/\b(?:create|drop|alter|truncate|insert|vacuum)\b/i.test(activeTab?.sql || '')) {
-                    setTimeout(() => void sqlSchemaCache.refreshSchema(), 350);
-                  }
-                }
-              }
-            }}
             className="h-full font-mono custom-codemirror"
             style={{ fontSize: `${editorFontSize}px`, fontFamily: 'var(--font-sql-editor)' }}
             basicSetup={{
@@ -1038,11 +1110,44 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
 
       {/* Results Section */}
       <div className="flex-1 min-h-0 overflow-hidden relative">
+        {(stopping || Boolean(debugStages?.length)) && (
+          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-monokai-border px-2 py-1 text-xs">
+            {stopping && <span role="status">正在停止，等待当前语句结束</span>}
+            {!!debugStages?.length && (
+              <label className="flex items-center gap-2">
+                执行阶段
+                <select
+                  className="max-w-56 rounded border border-monokai-border bg-monokai-bg px-1"
+                  aria-label="执行阶段"
+                  value={activeStage?.statementId || ''}
+                  onChange={event => onSelectDebugStage?.(event.target.value)}
+                >
+                  <option value="">当前查询结果</option>
+                  {debugStages.map(stage => (
+                    <option key={stage.statementId} value={stage.statementId}>
+                      第 {stage.sourceSpan.startLine} 行 · {stage.label ? 'CTE ' + stage.label : 'SQL'} · {({
+                        queued: '排队', running: '执行中', success: '成功', failed: '失败', skipped: '跳过', cancelled: '已取消',
+                      })[stage.status]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {activeStage && (
+              <details className="max-w-full">
+                <summary className="cursor-pointer">实际执行的 SQL</summary>
+                <pre className="max-h-32 overflow-auto whitespace-pre-wrap select-text">{activeStage.sql}</pre>
+              </details>
+            )}
+            {activeStage && (stageStale || (activeStage.rolledBack && activeStage.status === 'success')) && <span role="status" className="text-monokai-yellow">结果可能已失效</span>}
+          </div>
+        )}
         <ResultSection
           result={activeQueryResult}
+          errorSourceLine={activeStage?.status === 'failed' && !stageSourceStale ? activeStage.sourceSpan.startLine : undefined}
           previousResult={previousResult}
           loading={isRunning}
-          isStale={activeQueryResult?.executedDocumentSql !== undefined ? activeQueryResult.executedDocumentSql !== activeTab?.sql : Boolean(activeQueryResult?.isStale)}
+          isStale={Boolean(activeQueryResult?.isStale || (activeQueryResult?.executedDocumentSql !== undefined && activeQueryResult.executedDocumentSql !== activeTab?.sql))}
           selectedColumn={selectedColumn}
           activeTabSql={activeTab?.sql}
           activeTabTitle={activeTab?.title}
@@ -1241,10 +1346,10 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                   >
                     <button
                       type="button"
-                      onClick={() => onExecuteQuery(activeTab?.sql || '')}
+                      onClick={handleRunSelection}
                       disabled={isRunning}
                       className="flex items-center gap-1.5 h-7 pl-2.5 pr-2 bg-monokai-green hover:brightness-110 text-monokai-bg font-semibold text-xs tracking-tight transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed select-none"
-                      title="运行全文 (Ctrl+Enter)"
+                      title="运行选区或当前语句 (Ctrl+Enter)"
                     >
                       <Play className="w-3 h-3 fill-current" />
                       <span>运行</span>
@@ -1282,7 +1387,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                         type="button"
                         role="menuitem"
                         onClick={() => {
-                          onExecuteQuery(activeTab?.sql || '');
+                          runAllSql();
                           closeMenus();
                         }}
                         className="group flex w-full items-center gap-3 p-2 rounded-lg hover:bg-monokai-surface text-left cursor-pointer transition-colors"
@@ -1293,7 +1398,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                         <div className="flex flex-col min-w-0 flex-1">
                           <span className="text-xs font-medium text-monokai-fg flex items-center justify-between gap-2">
                             运行全文
-                            <kbd className="wb-kbd">Ctrl+Enter</kbd>
+                            <kbd className="wb-kbd">Ctrl+Shift+Enter</kbd>
                           </span>
                           <span className="text-[11px] text-monokai-comment">执行编辑器内全部 SQL</span>
                         </div>
@@ -1303,7 +1408,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                         type="button"
                         role="menuitem"
                         onClick={() => {
-                          handleRunSelection();
+                          nextDebugStep();
                           closeMenus();
                         }}
                         className="group flex w-full items-center gap-3 p-2 rounded-lg hover:bg-monokai-surface text-left cursor-pointer transition-colors"
@@ -1313,10 +1418,9 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                         </div>
                         <div className="flex flex-col min-w-0 flex-1">
                           <span className="text-xs font-medium text-monokai-fg flex items-center justify-between gap-2">
-                            运行选中
-                            <kbd className="wb-kbd">Ctrl+Shift+Enter</kbd>
+                            下一步
                           </span>
-                          <span className="text-[11px] text-monokai-comment">仅执行高亮选区；无选区则跑全文</span>
+                          <span className="text-[11px] text-monokai-comment">按脚本及 CTE 逻辑依赖检查阶段</span>
                         </div>
                       </button>
 
@@ -1326,7 +1430,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                         type="button"
                         role="menuitem"
                         onClick={() => {
-                          onExecuteQuery(activeTab?.sql || '', true, false);
+                          inspectPlan(false);
                           closeMenus();
                         }}
                         className="group flex w-full items-center gap-3 p-2 rounded-lg hover:bg-monokai-surface text-left cursor-pointer transition-colors"
@@ -1347,7 +1451,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                         type="button"
                         role="menuitem"
                         onClick={() => {
-                          onExecuteQuery(activeTab?.sql || '', true, true);
+                          inspectPlan(true);
                           closeMenus();
                         }}
                         className="group flex w-full items-center gap-3 p-2 rounded-lg hover:bg-monokai-surface text-left cursor-pointer transition-colors"
@@ -1370,13 +1474,13 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                 <button
                   type="button"
                   onClick={onStopQuery}
-                  disabled={!isRunning}
+                  disabled={!isRunning || stopping}
                   className={`relative flex items-center justify-center gap-1 h-7 w-7 rounded-md text-xs transition-all duration-150 select-none shrink-0 ${
                     isRunning
                       ? 'bg-monokai-pink text-monokai-bg hover:brightness-110 cursor-pointer active:scale-95 shadow-[0_0_10px_-2px_rgba(249,38,114,0.5)]'
                       : 'text-monokai-comment/35 cursor-not-allowed'
                   }`}
-                  title={isRunning ? '停止当前查询' : '无正在执行的查询'}
+                  title={isRunning ? '请求停止当前查询' : '无正在执行的查询'}
                   aria-label="停止"
                 >
                   <Square className={`w-3 h-3 ${isRunning ? 'fill-current' : ''}`} />

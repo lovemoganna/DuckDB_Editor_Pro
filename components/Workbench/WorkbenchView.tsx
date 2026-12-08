@@ -1,3 +1,6 @@
+import { dispatchFocusSqlEditor } from '../../services/dataflow/dataflowEvents';
+import type { StatementExecutionEvent } from '../../services/dataflow/sqlScriptExecution';
+import type { SqlInspection } from '../../services/workbench/sqlDebugger';
 import { WorkspacePanelToggle, WorkspaceSidePanel } from '../ui/WorkspaceSidePanel';
 import { useWorkspacePanels, useWorkspacePreference } from '../../hooks/useWorkspacePanels';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
@@ -52,6 +55,12 @@ interface WorkbenchViewProps {
   initialDataFlowActive?: boolean;
   onNavigateToDataFlow?: () => void;
   onWorkspaceChange?: (tabs: SqlQueryTab[], activeTabId: string) => void;
+}
+
+interface DebugRun {
+  document: string;
+  connectionRevision?: number;
+  stages: (StatementExecutionEvent & { dataRevision: number })[];
 }
 
 export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
@@ -126,7 +135,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   useEffect(() => {
     catalogGeneration.current += 1;
     querySnapshotManager.clearAll();
-    setIsRunning(false);
+    if (runningTab.current) queryExecutionService.cancelTabExecution(runningTab.current);
+    else setIsRunning(false);
     setCatalogContext({ catalog: activeCatalog || 'memory', schema: 'main' });
     setQueryResults({});
     setPreviousResults({});
@@ -194,13 +204,50 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [previousResults, setPreviousResults] = useState<Record<string, QueryResult>>({});
   const [viewingPreviousByTab, setViewingPreviousByTab] = useState<Record<string, boolean>>({});
 
+  const [debugRuns, setDebugRuns] = useState<Record<string, DebugRun>>({});
+  const [debugSelection, setDebugSelection] = useState<Record<string, string>>({});
+  const [stopping, setStopping] = useState(false);
+  const runningTab = useRef<string | null>(null);
+  const [, refreshDataRevision] = useState(0);
+  useEffect(() => {
+    const invalidate = () => refreshDataRevision(value => value + 1);
+    window.addEventListener('duckdb-schema-changed', invalidate);
+    window.addEventListener('duckdb-kernel-restarted', invalidate);
+    return () => {
+      window.removeEventListener('duckdb-schema-changed', invalidate);
+      window.removeEventListener('duckdb-kernel-restarted', invalidate);
+    };
+  }, []);
+  const debugKey = JSON.stringify([catalogContext.catalog, catalogContext.schema, activeTabId]);
+  const debugRun = debugRuns[debugKey];
+  const activeStage = debugRun?.stages.find(stage => stage.statementId === debugSelection[debugKey]);
+  const stageSourceStale = Boolean(debugRun && (debugRun.document !== tabs.find(tab => tab.id === activeTabId)?.sql
+    || debugRun.connectionRevision !== duckDBService.getRuntimeInfo().databaseContextRevision));
+  const stageStale = stageSourceStale || Boolean(activeStage
+    && activeStage.dataRevision !== (duckDBService.getSqlDataRevision?.() ?? 0));
+  const stageResult = activeStage ? {
+    ...(activeStage.result as QueryResult | undefined),
+    resultId: activeStage.runId + activeStage.statementId,
+    columns: (activeStage.result as QueryResult | undefined)?.columns ?? [],
+    rows: (activeStage.result as QueryResult | undefined)?.rows ?? [],
+    executionTime: activeStage.durationMs ?? 0,
+    error: activeStage.status === 'failed' ? activeStage.error : undefined,
+    executedSql: activeStage.sql,
+    executedDocumentSql: debugRun?.document,
+    isStale: stageStale || activeStage.rolledBack,
+  } : null;
   const activeQueryResult = queryResults[activeTabId] || null;
   const activePreviousResult = previousResults[activeTabId] || null;
   const isViewingPrevious = Boolean(viewingPreviousByTab[activeTabId]);
   const displayedQueryResult =
     isViewingPrevious && activePreviousResult && !activePreviousResult.error
       ? activePreviousResult
-      : activeQueryResult;
+      : stageResult ?? activeQueryResult;
+
+  const selectDebugStage = (id: string) => {
+    setViewingPreviousByTab(previous => ({ ...previous, [activeTabId]: false }));
+    setDebugSelection(previous => ({ ...previous, [debugKey]: id }));
+  };
 
   const [selectedObjectRef, setSelectedObjectRef] = useState<ObjectRef | null>(null);
 
@@ -365,33 +412,65 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   }, [activeTabId, tabs, activeQueryResult]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Execute SQL query via Backend QueryExecutionService
-  const handleExecuteQuery = useCallback(async (sqlToRun: string, explain = false, isProfile = false, targetTabId?: string, customTitle?: string, baseOffset = 0) => {
-    if (!sqlToRun.trim()) return;
+  const handleExecuteQuery = useCallback(async (sqlToRun: string, explain = false, isProfile = false, targetTabId?: string, customTitle?: string, baseOffset = 0, inspection?: SqlInspection, documentOverride?: string, readOnly?: boolean) => {
+    if (!sqlToRun.trim() || runningTab.current) return;
     const request=++executionRequestRef.current;
     const generation = catalogGeneration.current;
     const catalog = duckDBService.getRuntimeInfo().currentDatabase;
     const contextRevision=duckDBService.getRuntimeInfo().databaseContextRevision;
     const stillCurrent = () => request===executionRequestRef.current && generation === catalogGeneration.current && duckDBService.getRuntimeInfo().databaseContextRevision === contextRevision;
     const tabId = targetTabId || activeTabId;
+    runningTab.current = tabId;
     setIsRunning(true);
+    setStopping(false);
     setViewingPreviousByTab(prev => ({ ...prev, [tabId]: false }));
     const currentTabObj = tabs.find(t => t.id === tabId);
     const title = customTitle || currentTabObj?.title || '查询结果';
+    const documentSql = documentOverride ?? currentTabObj?.sql ?? sqlToRun;
+    const stageKey = JSON.stringify([catalog, catalogContext.schema, tabId]);
+    const debug = !explain && !isProfile;
+    const collectStage = (event: StatementExecutionEvent) => {
+      if (!stillCurrent()) return;
+      const dataRevision = duckDBService.getSqlDataRevision?.() ?? 0;
+      setDebugRuns(previous => {
+        const run = previous[stageKey];
+        const stages = run?.document === documentSql && run.connectionRevision === contextRevision ? run.stages : [];
+        const existing = stages.find(stage => stage.statementId === event.statementId);
+        const stage = { ...event, dataRevision, label: inspection?.name ?? event.label };
+        const merged = existing?.runId === event.runId ? { ...existing, ...stage } : stage;
+        return { ...previous, [stageKey]: {
+          document: documentSql, connectionRevision: contextRevision,
+          stages: [...stages.filter(stage => stage.statementId !== event.statementId), merged]
+            .sort((a, b) => a.sourceSpan.start - b.sourceSpan.start),
+        } };
+      });
+      if (['running', 'failed'].includes(event.status)) {
+        setDebugSelection(previous => ({ ...previous, [stageKey]: event.statementId }));
+      }
+    };
+    setDebugSelection(previous => ({ ...previous, [stageKey]: '' }));
+
     const publishQueryError=(error:string)=>{
       const app=useAppStore.getState();
       if(stillCurrent() && app.activeDataset?.id===`sql:${tabId}`)app.setActiveDataset({...app.activeDataset,error});
     };
 
     try {
-      if(!explain && !isProfile) {
+      if(debug && !inspection) {
         try {const dataset=datasetFromQueryResult({executedSql:sqlToRun,databaseName:catalog,schemaName:catalogContext.schema,columns:[],rows:[],executionTime:0},tabId,title);
           useAppStore.getState().setActiveDataset({...dataset,error:'正在执行当前查询，请稍候'});
         }catch { /* Mutation scripts have no reusable dataset context. */ }
       }
-      const documentSql = currentTabObj?.sql || sqlToRun;
-      const { snapshot: rawSnapshot, task } = await queryExecutionService.executeQuery(tabId, sqlToRun, title, { explain, isProfile, executionContext: { tabId, documentSql, baseOffset } });
+      const { snapshot: rawSnapshot, task } = await queryExecutionService.executeQuery(tabId, sqlToRun, title, { explain, isProfile, executionContext: { tabId, documentSql, baseOffset, readOnly, inspectionSpan: inspection?.span, onStatement: debug ? collectStage : undefined } });
       if (!stillCurrent()) return;
-      if(useWorkflowStore.getState().activeSql!==documentSql)return;
+      if (inspection) {
+        if (task.status === 'failed' && task.error) collectStage({
+          runId: task.taskId, tabId, documentVersion: '', connectionId: catalog,
+          statementId: inspection.id, sourceSpan: inspection.span,
+          sql: sqlToRun, status: 'failed', error: task.error, durationMs: task.duration,
+        });
+        return;
+      }
       const snapshot=rawSnapshot ? {...rawSnapshot,executedSql:sqlToRun,executedDocumentSql:documentSql,databaseName:catalog,schemaName:catalogContext.schema} : undefined;
       if (snapshot) {
         setQueryResults(prev => ({ ...prev, [tabId]: snapshot }));
@@ -441,22 +520,27 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       setQueryResults(prev => ({ ...prev, [tabId]: errorResult }));
       useWorkflowStore.getState().syncExecutionResult(title, errorResult, sqlToRun);
     } finally {
-      if (stillCurrent()) setIsRunning(false);
+      if (runningTab.current === tabId) {
+        runningTab.current = null;
+        setIsRunning(false);
+        setStopping(false);
+      }
     }
   }, [activeTabId, tabs, selectedColumnName, onRefreshTables, activeCatalog, catalogContext.schema]);
 
-  const handleExecuteSelection = useCallback(async (selectedSql?: string, baseOffset = 0) => {
+  const handleExecuteSelection = useCallback(async (selectedSql?: string, baseOffset = 0, documentSql?: string, readOnly?: boolean) => {
     const active = tabs.find(t => t.id === activeTabId);
     if (!active) return;
-    const sqlToRun = selectedSql && selectedSql.trim() ? selectedSql : active.sql;
-    const title = selectedSql && selectedSql.trim() ? `[选中] ${active.title}` : active.title;
-    await handleExecuteQuery(sqlToRun, false, false, activeTabId, title, baseOffset);
+    const sqlToRun = selectedSql ?? active.sql;
+    if (!sqlToRun.trim()) return;
+    const title = sqlToRun === (documentSql ?? active.sql) ? active.title : `[分段] ${active.title}`;
+    await handleExecuteQuery(sqlToRun, false, false, activeTabId, title, baseOffset, undefined, documentSql, readOnly);
   }, [tabs, activeTabId, handleExecuteQuery]);
 
   const handleStopQuery = () => {
-    queryExecutionService.cancelTabExecution(activeTabId);
-    setIsRunning(false);
-    toastService.info('已终止执行');
+    if (runningTab.current && queryExecutionService.cancelTabExecution(runningTab.current)) {
+      setStopping(true);
+    }
   };
 
   // T-06: 手动重跑当前选中列的 AI 列画像（InspectorPanel 触发）
@@ -870,6 +954,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   };
 
   const handleExportParquet = async () => {
+    if (activeStage) {
+      toastService.info('执行阶段的已缓存结果可导出为 CSV 或 JSON');
+      return;
+    }
     const active = tabs.find(t => t.id === activeTabId);
     if (!active?.sql) return;
     try {
@@ -1096,6 +1184,21 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             onStopQuery={handleStopQuery}
             isRunning={isRunning}
             activeQueryResult={displayedQueryResult}
+            debugStages={debugRun?.stages}
+            activeStage={activeStage}
+            stageStale={stageStale}
+            stageSourceStale={stageSourceStale}
+            stopping={stopping}
+            onSelectDebugStage={selectDebugStage}
+            onInspectSql={async (stage, document) => {
+              if (!stage.sql) return;
+              const dataRevision = duckDBService.getSqlDataRevision?.() ?? 0;
+              const cached = !stageSourceStale && debugRun?.document === document && debugRun.stages.some(event =>
+                event.statementId === stage.id && event.sql === stage.sql && event.status === 'success'
+                && event.dataRevision === dataRevision && !event.rolledBack);
+              if (cached) selectDebugStage(stage.id);
+              else await handleExecuteQuery(stage.sql, false, false, activeTabId, stage.name, 0, stage, document);
+            }}
             previousResult={activePreviousResult}
             selectedColumn={selectedColumnName}
             onSelectColumn={(colName) => {
@@ -1104,7 +1207,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               setOpen('right', true);
             }}
             onExportCsv={handleExportCsv}
-            onExportParquet={handleExportParquet}
+            onExportParquet={activeStage ? undefined : handleExportParquet}
             onExportJson={handleExportJson}
             onCopyClipboard={handleCopyClipboard}
             onViewPreviousResult={() => {
@@ -1149,8 +1252,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             {rightPanelMode === 'ai' ? (
               <AiAssistantPanel
                 activeTabTitle={tabs.find(t => t.id === activeTabId)?.title || 'query.sql'}
-                activeSql={tabs.find(t => t.id === activeTabId)?.sql || ''}
-                queryResult={displayedQueryResult}
+                activeSql={activeStage?.sql ?? tabs.find(t => t.id === activeTabId)?.sql ?? ''}
+                queryResult={stageResult ?? displayedQueryResult}
                 activeTab={aiSubTab}
                 onChangeActiveTab={setAiSubTab}
                 planFocus={aiPlanFocus}
@@ -1158,14 +1261,21 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 onSwitchToInspector={() => {
                   setRightPanelMode('inspector');
                 }}
+                opensSuggestionInNewTab={Boolean(activeStage)}
                 onApplySqlSuggestion={(newSql) => {
+                  if (activeStage) {
+                    handleAddTab(newSql, 'AI 修正建议', false);
+                    toastService.info('已在新标签页打开修正建议，请检查后手动运行');
+                    return;
+                  }
                   handleUpdateTabSql(activeTabId, newSql);
                   toastService.success('已应用 AI 建议 SQL');
                 }}
                 onLocateSqlLine={(line) => {
-                  toastService.info(`已定位至 SQL 第 ${line} 行`);
+                  const target = activeStage && !stageSourceStale ? activeStage.sourceSpan.startLine : line;
+                  dispatchFocusSqlEditor({ sqlRange: { startLine: target, endLine: target } });
                 }}
-                onRunDeepProfile={() => handleExecuteQuery(tabs.find(t => t.id === activeTabId)?.sql || '', false, true)}
+                onRunDeepProfile={(sql) => handleExecuteQuery(sql, false, true)}
                 onClose={() => setOpen('right', false)}
                 selectedColumnName={selectedColumnName}
                 columnTypeMap={displayedQueryResult?.columnTypeMap}

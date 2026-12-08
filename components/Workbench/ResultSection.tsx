@@ -432,6 +432,7 @@ function isJsonLikeValue(val: unknown): boolean {
 
 interface ResultSectionProps {
   result: QueryResult | null;
+  errorSourceLine?: number;
   previousResult?: QueryResult | null;
   loading: boolean;
   selectedColumn?: string | null;
@@ -454,6 +455,7 @@ interface ResultSectionProps {
 
 export const ResultSection: React.FC<ResultSectionProps> = ({
   result,
+  errorSourceLine,
   previousResult,
   loading,
   isStale = false,
@@ -936,28 +938,30 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
         setActiveSubTab('explain');
         const textFromRows = extractPlanTextFromResult(result.rows);
         if (textFromRows && textFromRows.trim()) {
-          setLiveExplainPlan(textFromRows);
-          setExplainAnalyzeMode(false);
-          setExplainPlanMs(typeof result.executionTime === 'number' ? result.executionTime : null);
-          setPlanFetchedAt(Date.now());
-          // Tentative source for UI only — clear meta so live fetch always re-queries DuckDB
-          const tentative =
+          const analyzed = result.rows.some(row => String(row.explain_key ?? '').toLowerCase() === 'analyzed_plan');
+          const source =
+            normalizeSqlForExplain(result.executedSql) ||
             normalizeSqlForExplain((result as { sql?: string }).sql) ||
             normalizeSqlForExplain(activeTabSql);
-          if (tentative) setPlanSourceSql(tentative);
-          planMetaRef.current = { sql: '', analyze: false };
+          setLiveExplainPlan(textFromRows);
+          setLiveExplainJson(null);
+          setExplainAnalyzeMode(analyzed);
+          setExplainPlanMs(typeof result.executionTime === 'number' ? result.executionTime : null);
+          setPlanFetchedAt(Date.now());
+          if (source) setPlanSourceSql(source);
+          planMetaRef.current = { sql: analyzed ? source : '', analyze: analyzed };
         }
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- seed only when result identity changes
   }, [result?.resultId, result?.isExplain, result?.columns]);
 
-  // Always fetch a LIVE plan for the current editor SQL while the explain tab is open.
-  // Previous bug: once result.isExplain was true, we never re-queried DuckDB → frozen/dead plan.
+  // A scoped Explain result continues to refer to the SQL actually submitted.
+  const explainSqlSource = result?.isExplain ? result.executedSql ?? activeTabSql : activeTabSql;
   useEffect(() => {
     if (activeSubTab !== 'explain') return;
 
-    const sql = normalizeSqlForExplain(activeTabSql);
+    const sql = normalizeSqlForExplain(explainSqlSource);
     if (!sql) {
       // No editor SQL: keep any seeded EXPLAIN result; do not wipe it to empty.
       setLoadingExplain(false);
@@ -1015,7 +1019,7 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [activeSubTab, activeTabSql, explainAnalyzeMode]);
+  }, [activeSubTab, explainSqlSource, explainAnalyzeMode]);
 
   const handleChartTypeChange = (next: ChartKind) => {
     setChartType(next);
@@ -2170,10 +2174,10 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                 </div>
                 {parsedErrorInfo && (
                   <div className="flex items-center gap-1.5">
-                    {parsedErrorInfo.lineNum && (
-                      <span className="inline-flex items-center gap-1 text-2xs font-mono px-2 py-0.5 rounded-md bg-monokai-surface/85 border border-monokai-yellow/40 text-monokai-yellow font-bold shadow-[inset_0_0_0_1px_rgba(230,219,116,0.06)]">
+                    {(errorSourceLine ?? parsedErrorInfo.lineNum) && (
+                      <span title={errorSourceLine ? '失败阶段在编辑器中的起始行' : 'DuckDB 报错行'} className="inline-flex items-center gap-1 text-2xs font-mono px-2 py-0.5 rounded-md bg-monokai-surface/85 border border-monokai-yellow/40 text-monokai-yellow font-bold shadow-[inset_0_0_0_1px_rgba(230,219,116,0.06)]">
                         <span className="text-monokai-comment/70">L</span>
-                        {parsedErrorInfo.lineNum}
+                        {errorSourceLine ?? parsedErrorInfo.lineNum}
                       </span>
                     )}
                     <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-2xs font-mono border font-bold tracking-tight ${parsedErrorInfo.badgeClass}`}>
@@ -3307,7 +3311,7 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
               loading={loadingExplain}
               totalRows={rawRows.length}
               executionTime={explainPlanMs ?? 0}
-              activeSql={activeTabSql}
+              activeSql={explainSqlSource}
               planSourceSql={planSourceSql}
               planFetchedAt={planFetchedAt}
               analyzeMode={explainAnalyzeMode}
@@ -3324,7 +3328,7 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                 );
               }}
               onRefreshExplain={() => {
-                const sql = normalizeSqlForExplain(activeTabSql);
+                const sql = normalizeSqlForExplain(explainSqlSource);
                 if (!sql) {
                   toastService.warning('当前无待分析的 SQL 查询');
                   return;

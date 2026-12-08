@@ -14,6 +14,10 @@ vi.mock('../services/aiService', () => ({
   },
 }));
 
+vi.mock('../services/sqlContextBuilder', () => ({
+  buildSchemaContext: vi.fn().mockResolvedValue('orders(id BIGINT)'),
+}));
+
 describe('AiChatModal Component', () => {
   const defaultProps = {
     isOpen: true,
