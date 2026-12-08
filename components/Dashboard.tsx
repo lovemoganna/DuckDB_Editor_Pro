@@ -94,28 +94,35 @@ export const Dashboard: React.FC<DashboardProps> = ({
   }, [onNavigate]);
 
   const handleGlobalDragOver = (e: React.DragEvent) => {
-    if (!Array.from(e.dataTransfer.types).includes('Files')) return;
+    if (!e.dataTransfer?.types?.includes('Files')) return;
     e.preventDefault();
     e.stopPropagation();
-    if (!isDraggingOver) setIsDraggingOver(true);
+    setIsDraggingOver(true);
   };
 
   const handleGlobalDragLeave = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
     setIsDraggingOver(false);
   };
 
   const handleGlobalDrop = (e: React.DragEvent) => {
+    setIsDraggingOver(false);
+    const files = Array.from(e.dataTransfer?.files ?? []);
+    if (!files.length && !e.dataTransfer?.types?.includes('Files')) return;
     e.preventDefault();
     e.stopPropagation();
-    setIsDraggingOver(false);
-    const files = Array.from(e.dataTransfer.files || []);
-    if (files.length !== 1) { if (files.length > 1) toastService.info('一次请拖入一个文件；Excel 可在导入向导中选择多个工作表'); return; }
-    const file = files[0];
-    if (/\.sql$/i.test(file.name)) { void handleImportFile(file); return; }
-    window.dispatchEvent(new CustomEvent('duckdb-open-import', {detail:{file}}));
+
+    if (files.length > 1) {
+      toastService.info('一次请拖入一个文件；Excel 可在导入向导中选择多个工作表');
+      return;
+    }
+    const [file] = files;
+    if (!file) return;
+    if (/\.sql$/i.test(file.name)) {
+      void handleImportFile(file);
+      return;
+    }
+    window.dispatchEvent(new CustomEvent('duckdb-open-import', { detail: { file } }));
   };
 
   return (
@@ -132,7 +139,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
           <h3 className="text-base font-bold tracking-wide text-monokai-fg">释放文件，进入导入流程</h3>
           <p className="mt-1 font-mono text-xs text-monokai-comment">
-            支持 .csv, .xlsx, .xls, .parquet, .json, .arrow, .sqlite, .db, .tsv
+            一次拖入一个文件
           </p>
         </div>
       )}

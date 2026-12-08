@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmDialogProvider } from './ui/ConfirmDialog';
 import { Dashboard } from './Dashboard';
 import { Tab } from '../types';
+import { toastService } from '../services/toastService';
 import { useAppStore } from '../hooks/store/useAppStore';
 
 const mocks = vi.hoisted(() => ({
@@ -106,7 +107,8 @@ describe('Dashboard Component Integration Tests', () => {
     // Analysis Context selector
     const contextBtn = screen.getByTitle('切换待分析数据库 / Schema');
     expect(contextBtn).toBeInTheDocument();
-    expect(contextBtn).toHaveTextContent('memory / main');
+    expect(contextBtn).toHaveTextContent('memory');
+    expect(screen.getByRole('heading', { name: '工作台' })).toBeInTheDocument();
 
     // Refresh action
     const refreshBtn = screen.getByRole('button', { name: /刷新数据/ });
@@ -141,38 +143,56 @@ describe('Dashboard Component Integration Tests', () => {
     });
   });
 
-  it('renders drag and drop overlay on global drag over and hides on drag leave', async () => {
-    const { container } = renderDashboard(['orders', 'customers']);
+  it('shows file drag feedback until the pointer leaves the workspace', () => {
+    const { container } = renderDashboard();
     const root = container.firstElementChild as HTMLElement;
+    const overlayText = '释放文件，进入导入流程';
+    const dataTransfer = { types: ['Files'], files: [] };
 
-    // Initially no drop overlay
-    expect(screen.queryByText('释放文件以即时解析导入')).not.toBeInTheDocument();
+    expect(screen.queryByText(overlayText)).not.toBeInTheDocument();
+    expect(fireEvent.dragOver(root, { dataTransfer })).toBe(false);
+    expect(screen.getByText(overlayText)).toBeInTheDocument();
+    const inside = createEvent.dragLeave(root, { dataTransfer });
+    Object.defineProperty(inside, 'relatedTarget', { value: root.querySelector('button') });
+    fireEvent(root, inside);
+    expect(screen.getByText(overlayText)).toBeInTheDocument();
 
-    // Trigger dragOver
-    fireEvent.dragOver(root, { dataTransfer: { files: [] } });
-    expect(screen.getByText('释放文件以即时解析导入')).toBeInTheDocument();
-    expect(screen.getByText(/支持 \.csv, \.xlsx/)).toBeInTheDocument();
-
-    // Trigger dragLeave
-    fireEvent.dragLeave(root, { relatedTarget: document.body });
-    expect(screen.queryByText('释放文件以即时解析导入')).not.toBeInTheDocument();
+    fireEvent.dragLeave(root, { dataTransfer });
+    expect(screen.queryByText(overlayText)).not.toBeInTheDocument();
   });
 
-  it('handles file drop and triggers file import', async () => {
-    mocks.importFile.mockResolvedValueOnce(undefined);
-    const { container } = renderDashboard(['orders']);
+  it('leaves non-file and incomplete drag events to the browser', () => {
+    const { container } = renderDashboard();
     const root = container.firstElementChild as HTMLElement;
+    const text = { types: ['text/plain'], files: [] };
 
+    expect(fireEvent.dragOver(root, { dataTransfer: text })).toBe(true);
+    expect(fireEvent.dragLeave(root, { dataTransfer: text })).toBe(true);
+    expect(fireEvent.drop(root, { dataTransfer: text })).toBe(true);
+    expect(fireEvent.dragOver(root, { dataTransfer: { files: [] } })).toBe(true);
+    expect(fireEvent.drop(root)).toBe(true);
+    expect(screen.queryByText('释放文件，进入导入流程')).not.toBeInTheDocument();
+  });
+
+  it('passes one data file to the import wizard for preview and declines multi-file drops', () => {
+    const { container } = renderDashboard();
+    const root = container.firstElementChild as HTMLElement;
     const file = new File(['id,name\n1,Alpha'], 'test_data.csv', { type: 'text/csv' });
-    fireEvent.drop(root, {
-      dataTransfer: {
-        files: [file],
-      },
-    });
+    const other = new File(['id\n2'], 'other.csv', { type: 'text/csv' });
+    const openImport = vi.fn();
+    window.addEventListener('duckdb-open-import', openImport);
+    try {
+      expect(fireEvent.drop(root, { dataTransfer: { types: ['Files'], files: [file, other] } })).toBe(false);
+      expect(toastService.info).toHaveBeenCalledWith('一次请拖入一个文件；Excel 可在导入向导中选择多个工作表');
+      expect(openImport).not.toHaveBeenCalled();
 
-    await waitFor(() => {
-      expect(mocks.importFile).toHaveBeenCalled();
-    });
+      expect(fireEvent.drop(root, { dataTransfer: { types: ['Files'], files: [file] } })).toBe(false);
+      expect(openImport).toHaveBeenCalledOnce();
+      expect(openImport.mock.calls[0][0].detail.file).toBe(file);
+      expect(mocks.importFile).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('duckdb-open-import', openImport);
+    }
   });
 
   it('renders correctly when there are 0 tables without throwing errors', async () => {

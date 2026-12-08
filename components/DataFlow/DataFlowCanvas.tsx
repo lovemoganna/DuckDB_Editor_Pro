@@ -451,6 +451,7 @@ const DataFlowCanvasInner: React.FC<DataFlowCanvasProps> = ({
   }, [nodes]);
 
   const showSyncProgress = isSyncing || syncStatus === 'syncing';
+  const hasSqlContent = Boolean(stripSqlHeader(activeSql));
 
   const centerOnNode = useCallback(
     (nodeId: string, zoom = 1.15, duration = 500) => {
@@ -825,7 +826,7 @@ const DataFlowCanvasInner: React.FC<DataFlowCanvasProps> = ({
 
   // 手动从当前 SQL 同步
   const handleManualSyncFromSql = async () => {
-    if (!stripSqlHeader(activeSql)) {
+    if (!hasSqlContent) {
       toastService.info('SQL 工作台中暂无查询内容');
       return;
     }
@@ -878,6 +879,11 @@ const DataFlowCanvasInner: React.FC<DataFlowCanvasProps> = ({
   };
 
   const isSplitMode = layoutMode === 'split';
+  const handleEditSql = () => {
+    if (isSplitMode) dispatchFocusSqlEditor();
+    else if (onSwitchToSqlEditor) onSwitchToSqlEditor();
+    else setActiveTab(Tab.SQL);
+  };
 
   return (
     <div className={`${dfShell} ${isSplitMode ? 'dataflow-split' : ''}`}>
@@ -1198,7 +1204,7 @@ const DataFlowCanvasInner: React.FC<DataFlowCanvasProps> = ({
           {(dataFlowMode === 'sql' || isSplitMode) && <button
             type="button"
             onClick={handleManualSyncFromSql}
-            disabled={showSyncProgress}
+            disabled={showSyncProgress || !hasSqlContent}
             className={dfBtnSecondary}
             title="从当前 SQL 编辑器内容重新解析执行路径"
           >
@@ -1369,16 +1375,16 @@ const DataFlowCanvasInner: React.FC<DataFlowCanvasProps> = ({
               <h3 className={dfEmptyTitle}>
                 {dataFlowMode === 'custom' ? '开始编排数据流' : dataFlowMode === 'catalog' ? '暂无表与视图血缘' : syncStatus === 'error'
                   ? '执行路径同步失败'
-                  : stripSqlHeader(activeSql)
-                    ? '等待从 SQL 生成执行路径'
+                  : hasSqlContent
+                    ? (showSyncProgress ? '正在生成执行路径' : '等待从 SQL 生成执行路径')
                     : '执行路径画布就绪'}
               </h3>
               <p className={dfEmptyHint}>
                 {dataFlowMode === 'custom' ? '从左侧选择数据表或添加算子，再连接节点并配置执行参数。' : dataFlowMode === 'catalog' ? '连接数据库或导入数据表后刷新血缘。' : syncStatus === 'error' && lastSyncError
                   ? lastSyncError
-                  : stripSqlHeader(activeSql)
-                    ? '检测到编辑器中已有 SQL。同步后将基于 DuckDB 执行计划生成算子路径。'
-                    : '从 SQL 工作台同步 DuckDB 执行计划路径，或切换全屏模式编排流水线。'}
+                  : hasSqlContent
+                    ? '根据当前 SQL 生成逻辑流程图。'
+                    : isSplitMode ? '在右侧编辑器输入 SQL，流程图会自动更新。' : '打开 SQL 工作台输入查询，或切换为自由编排。'}
               </p>
               {!isSplitMode && syncStatus !== 'error' && (
                 <p className="text-2xs text-monokai-comment/70 max-w-sm font-mono">
@@ -1386,7 +1392,7 @@ const DataFlowCanvasInner: React.FC<DataFlowCanvasProps> = ({
                 </p>
               )}
               {dataFlowMode !== 'custom' && <div className="flex flex-wrap items-center justify-center gap-2 mt-2">
-                {dataFlowMode === 'catalog' ? <button type="button" onClick={handleSwitchToCatalog} disabled={showSyncProgress} className={dfBtnPrimary}>刷新血缘</button> : stripSqlHeader(activeSql) ? (
+                {dataFlowMode === 'catalog' ? <button type="button" onClick={handleSwitchToCatalog} disabled={showSyncProgress} className={dfBtnPrimary}>刷新血缘</button> : hasSqlContent ? (
                   <button
                     type="button"
                     onClick={handleManualSyncFromSql}
@@ -1399,18 +1405,15 @@ const DataFlowCanvasInner: React.FC<DataFlowCanvasProps> = ({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => {
-                      if (onSwitchToSqlEditor) onSwitchToSqlEditor();
-                      else setActiveTab(Tab.SQL);
-                    }}
+                    onClick={handleEditSql}
                     className={dfBtnPrimary}
                   >
                     <Code className="w-3 h-3" />
-                    <span>前往 SQL 工作台</span>
+                    <span>{isSplitMode ? '编辑 SQL' : '前往 SQL 工作台'}</span>
                   </button>
                 )}
-                {syncStatus === 'error' && onSwitchToSqlEditor && (
-                  <button type="button" onClick={() => onSwitchToSqlEditor()} className={dfBtnSecondary}>
+                {syncStatus === 'error' && (isSplitMode || onSwitchToSqlEditor) && (
+                  <button type="button" onClick={handleEditSql} className={dfBtnSecondary}>
                     <Code className="w-3 h-3 text-monokai-pink" />
                     <span>回编辑器修正</span>
                   </button>
