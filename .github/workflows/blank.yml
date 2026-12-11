@@ -16,6 +16,8 @@ concurrency:
 jobs:
   quality:
     runs-on: ubuntu-latest
+    env:
+      VITE_DASHBOARD_CI_FIXTURE: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -32,15 +34,29 @@ jobs:
         run: pnpm audit --prod || true
       - name: Type check
         run: pnpm typecheck
-      - name: Prepare private real-data acceptance baseline
-        env:
-          DASHBOARD_BASELINE_BASE64: ${{ secrets.DASHBOARD_BASELINE_BASE64 }}
-        run: node scripts/prepare-dashboard-baseline.mjs
-      - name: Unit and integration tests
-        run: pnpm test:run
+      - name: Prepare public DuckDB acceptance fixture
+        run: |
+          archive="$RUNNER_TEMP/duckdb-cli.zip"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/duckdb/duckdb/releases/download/v1.4.4/duckdb_cli-linux-amd64.zip \
+            --output "$archive"
+          echo "ea79eae4233f1aba9a020c8a61877de38a789bc62cdd37485d3589cd77dc0d3e  $archive" | sha256sum --check
+          unzip -q "$archive" -d "$RUNNER_TEMP/duckdb-cli"
+          echo "$RUNNER_TEMP/duckdb-cli" >> "$GITHUB_PATH"
+      - run: node scripts/prepare-dashboard-ci-fixture.mjs
+      - name: Unit and public integration tests
+        # These five suites require exact snapshots of the private database or workbook.
+        # Keep them in the default local suite, where those datasets can be supplied.
+        run: |
+          pnpm test:run \
+            --exclude services/analysis/globalGovernance.integration.test.ts \
+            --exclude services/metricCreation.integration.test.ts \
+            --exclude services/workbench/fundsBaseline.integration.test.ts \
+            --exclude services/workbench/homeCompatibility.integration.test.ts \
+            --exclude services/ontology/sqlGraphProjection.integration.test.ts
       - name: Install browser for dashboard regression
         run: pnpm exec playwright install --with-deps chromium
-      - name: Real-data dashboard browser regression
+      - name: DuckDB WASM dashboard browser regression
         run: pnpm test:dashboard:browser
       - name: Formal home browser regression
         run: pnpm test:home:browser

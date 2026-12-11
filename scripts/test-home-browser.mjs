@@ -34,11 +34,9 @@ try {
   await page.evaluate(async({prefix,catalog})=>{
     const {duckDBService:engine}=await import(`${prefix}services/duckdbService.ts`);
     const {dbService:db}=await import(`${prefix}services/dbService.ts`);
-    const response=await fetch(`${prefix}data/crud-lab/baseline.duckdb`);
-    const bytes=await response.arrayBuffer();
-    const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(n=>n.toString(16).padStart(2,'0')).join('');
-    if(hash!=='a16db823884ef4c8a6056214c624eaf12fc12a454e31a93f2ab180b5948cc887')throw new Error('Baseline changed');
-    await engine.registerFileBuffer('home-governance.duckdb',new Uint8Array(bytes));
+    const {loadDashboardFixture}=await import(`${prefix}test/dashboardFixture.ts`);
+    const bytes=await loadDashboardFixture(location.href);
+    await engine.registerFileBuffer('home-governance.duckdb',bytes);
     await engine.query(`ATTACH 'home-governance.duckdb' AS ${catalog} (READ_ONLY)`);
     const table=`${catalog}.main.fiat_transactions`,now=Date.now();
     const queries=[
@@ -72,7 +70,7 @@ try {
   };
   await loaded(1);
   assert.ok((await page.locator('[data-build-id]').first().getAttribute('data-build-id'))?.includes('-'));
-  check('formal home loads readonly real baseline and exposes build identity');
+  check('formal home loads its readonly DuckDB fixture and exposes build identity');
   const geometry=async()=>{
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
     const rectangles=await cards.evaluateAll(es=>es.map(e=>({id:e.getAttribute('data-widget-id'),...e.getBoundingClientRect().toJSON()})));
@@ -137,10 +135,9 @@ try {
   // Reattach the same bytes after reload; never recreate queries or board configuration.
   await page.evaluate(async({prefix,catalog})=>{
     const {duckDBService:engine}=await import(`${prefix}services/duckdbService.ts`);
-    const bytes=await (await fetch(`${prefix}data/crud-lab/baseline.duckdb`)).arrayBuffer();
-    const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(n=>n.toString(16).padStart(2,'0')).join('');
-    if(hash!=='a16db823884ef4c8a6056214c624eaf12fc12a454e31a93f2ab180b5948cc887')throw new Error('Baseline changed');
-    await engine.registerFileBuffer('home-governance.duckdb',new Uint8Array(bytes));
+    const {loadDashboardFixture}=await import(`${prefix}test/dashboardFixture.ts`);
+    const bytes=await loadDashboardFixture(location.href);
+    await engine.registerFileBuffer('home-governance.duckdb',bytes);
     await engine.query(`ATTACH 'home-governance.duckdb' AS ${catalog} (READ_ONLY)`);
     window.dispatchEvent(new CustomEvent('duckdb-database-changed'));
     window.dispatchEvent(new CustomEvent('duckdb-schema-changed'));
