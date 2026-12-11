@@ -266,6 +266,19 @@ try {
     document.querySelector('[aria-label="SQL 查询编辑器"]')?.textContent === expected,
     savedDraft.replaceAll('\n', ''),
   );
+  await page.getByRole('button',{name:'在数据流画布中定位表 debugger_saved',exact:true}).click();
+  await page.getByRole('tab',{name:'数据流',exact:true,selected:true}).waitFor();
+  await page.getByRole('button',{name:'全库表与视图血缘',exact:true,pressed:true}).waitFor();
+  const source=page.locator('.react-flow__node.selected').filter({hasText:'debugger_saved'});
+  await source.click();
+  await source.waitFor();
+  await page.screenshot({path:`${out}/08-dataflow-table.png`,animations:'disabled'});
+  await sqlTab.click();
+  await page.waitForFunction(expected =>
+    document.querySelector('[aria-label="SQL 查询编辑器"]')?.textContent === expected,
+    savedDraft.replaceAll('\n', ''),
+  );
+  console.log('PASS the SQL resource sidebar focuses its table in the catalog canvas and returns to the same draft');
   assert.deepEqual(failures,[]);
   console.log('PASS OPFS create, Run All write, reload, CTE inspection of persisted row 408, and unchanged restored draft');
 } catch(error) {

@@ -503,9 +503,7 @@ const AppContent: React.FC = () => {
     }
 
     if (targetTab === Tab.DATAFLOW) {
-      if (tableName) {
-        setDataflowFocusTable(tableName);
-      }
+      setDataflowFocusTable(tableName ?? null);
       setActiveTab(Tab.DATAFLOW);
       return;
     }
@@ -1273,7 +1271,7 @@ const AppContent: React.FC = () => {
                         onAddDataSource={() => setShowImportModal(true)}
                         schema={schema}
                         profileData={profileData}
-                        onNavigateToDataFlow={() => setActiveTab(Tab.DATAFLOW)}
+                        onNavigateToDataFlow={(tableName) => handleNavigateWithContext({ targetTab: Tab.DATAFLOW, tableName })}
                         onWorkspaceChange={handleWorkbenchWorkspaceChange}
                       />
                     </div>

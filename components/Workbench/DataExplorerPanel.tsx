@@ -60,7 +60,7 @@ export interface DataExplorerPanelProps {
   onDeleteView?: (viewName: string) => void;
   onDeleteFile?: (fileName: string) => void;
   onClearWorkspace?: () => void;
-  onAddToDataFlow?: (tableName: string) => void;
+  onLocateInDataFlow?: (tableName: string) => void;
   onInsertTableName?: (tableName: string) => void;
 }
 
@@ -96,7 +96,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
   onDeleteTable,
   onDeleteView,
   onDeleteFile,
-  onAddToDataFlow,
+  onLocateInDataFlow,
   onInsertTableName,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
@@ -832,11 +832,11 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                                     type="button"
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      onAddToDataFlow?.(tableName);
+                                      onLocateInDataFlow?.(tableName);
                                     }}
                                     className="opacity-0 group-hover:opacity-100 flex items-center justify-center w-5 h-5 rounded text-monokai-comment hover:text-monokai-accent hover:bg-monokai-accent/15 transition-all cursor-pointer shrink-0 ml-0.5"
-                                    title={`将表 ${tableName} 添加到数据流画布`}
-                                    aria-label={`将表 ${tableName} 添加到数据流画布`}
+                                    title={`在数据流画布中定位表 ${tableName}`}
+                                    aria-label={`在数据流画布中定位表 ${tableName}`}
                                   >
                                     <Workflow className="w-3 h-3" />
                                   </button>
@@ -949,11 +949,11 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                                     type="button"
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      onAddToDataFlow?.(viewName);
+                                      onLocateInDataFlow?.(viewName);
                                     }}
                                     className="opacity-0 group-hover:opacity-100 flex items-center justify-center w-5 h-5 rounded text-monokai-comment hover:text-monokai-accent hover:bg-monokai-accent/15 transition-all cursor-pointer shrink-0 ml-0.5"
-                                    title={`将视图 ${viewName} 添加到数据流画布`}
-                                    aria-label={`将视图 ${viewName} 添加到数据流画布`}
+                                    title={`在数据流画布中定位视图 ${viewName}`}
+                                    aria-label={`在数据流画布中定位视图 ${viewName}`}
                                   >
                                     <Workflow className="w-3 h-3" />
                                   </button>
