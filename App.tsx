@@ -3,6 +3,7 @@ import React, { useEffect, useCallback, useState, useRef } from 'react';
 import { AlertTriangle, X, ChevronRight } from 'lucide-react';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { duckDBService, type DuckDBRuntimeInfo } from './services/duckdbService';
+import type { DuckDBStartupProgress } from './services/duckdbKernelStartup';
 import { trackWorkspaceVisits } from './services/workspaceRecents';
 import { multiTabCoordinator } from './services/multiTabCoordinator';
 import { dbService } from './services/dbService';
@@ -123,13 +124,8 @@ const AppContent: React.FC = () => {
     if (linked && linked.databaseName !== currentDatabase) useAnalysisWorkspace.getState().setContext(null);
   }, [currentDatabase]);
   const [initError, setInitError] = useState<string | null>(null);
-  const [initProgress, setInitProgress] = useState<{
-    bytesLoaded: number;
-    bytesTotal: number;
-    percent: number;
-    loadedMb: string;
-    totalMb: string;
-  } | null>(null);
+  const [initProgress, setInitProgress] = useState<DuckDBStartupProgress | null>(null);
+  const [initAttempt, setInitAttempt] = useState(0);
   const [kernelCrashError, setKernelCrashError] = useState<string | null>(null);
   const [tabConflict, setTabConflict] = useState(false);
   const [dismissTabConflict, setDismissTabConflict] = useState(false);
@@ -299,7 +295,7 @@ const AppContent: React.FC = () => {
         await refreshTables();
       })
       .catch((e) => setInitError(e?.message || String(e) || 'DuckDB 工作区初始化失败'));
-  }, [refreshTables, setCurrentDatabase]);
+  }, [initAttempt, refreshTables, setCurrentDatabase]);
 
   useEffect(() => {
     const handleSchemaChange = () => {
@@ -377,13 +373,7 @@ const AppContent: React.FC = () => {
   // Listen for DuckDB WASM download progress, crash watchdog, and multi-tab concurrency
   useEffect(() => {
     const handleProgress = (e: Event) => {
-      const customEvent = e as CustomEvent<{
-        bytesLoaded: number;
-        bytesTotal: number;
-        percent: number;
-        loadedMb: string;
-        totalMb: string;
-      }>;
+      const customEvent = e as CustomEvent<DuckDBStartupProgress>;
       if (customEvent.detail) {
         setInitProgress(customEvent.detail);
       }
@@ -863,16 +853,13 @@ const AppContent: React.FC = () => {
           ⚠️
         </div>
         <h1 className="text-2xl font-bold tracking-tight text-white mb-2">DuckDB Engine Launch Failed</h1>
-        <p className="text-sm text-slate-400 max-w-md mb-2 leading-relaxed">{initError}</p>
-        {/WASM|Worker|超时/i.test(initError || '') && (
-          <p className="text-xs text-slate-500 max-w-md mb-6 leading-relaxed">
-            若在 Cursor 内置预览中打开，Web Worker 可能被禁用。请用系统浏览器访问{' '}
-            <span className="font-mono text-slate-400">http://localhost:5173/DuckDB_Editor_Pro/</span>
-            {' '}后点击下方重试。
-          </p>
-        )}
+        <p role="alert" className="text-sm text-slate-400 max-w-md mb-6 leading-relaxed">{initError}</p>
         <button
-          onClick={() => window.location.reload()}
+          onClick={() => {
+            setInitError(null);
+            setInitProgress(null);
+            setInitAttempt(attempt => attempt + 1);
+          }}
           className="px-5 py-2.5 rounded-xl bg-red-500/20 text-red-300 border border-red-500/40 hover:bg-red-500/30 font-medium text-sm transition-all cursor-pointer"
         >
           重新加载引擎
@@ -882,6 +869,15 @@ const AppContent: React.FC = () => {
   }
 
   if (!isReady) {
+    const downloading = initProgress?.phase === 'downloading';
+    const percent = downloading && initProgress.bytesTotal > 0
+      ? Math.min(100, Math.round(initProgress.bytesLoaded / initProgress.bytesTotal * 100))
+      : null;
+    const status = downloading
+      ? (initProgress.attempt > 1 ? '正在重新下载 DuckDB 内核' : '正在下载 DuckDB 内核')
+      : initProgress?.phase === 'starting'
+        ? (initProgress.attempt > 1 ? '正在尝试备用 Worker…' : '正在启动 DuckDB 内核与工作区…')
+        : '正在初始化 DuckDB 工作区…';
     return (
       <div className="h-screen w-screen flex flex-col items-center justify-center bg-monokai-bg text-monokai-fg font-sans select-none overflow-hidden relative">
         {/* Subtle Ambient Glow */}
@@ -908,17 +904,17 @@ const AppContent: React.FC = () => {
         <div className="w-72 flex flex-col items-center gap-2.5">
           <div className="w-full h-1.5 bg-monokai-surface rounded-full overflow-hidden relative p-[1px] border border-white/5">
             <div
-              className={`h-full bg-gradient-to-r from-monokai-green via-monokai-cyan to-monokai-yellow rounded-full transition-all duration-200 ease-out ${!initProgress ? 'animate-pulse' : ''}`}
-              style={{ width: `${Math.max(6, Math.min(100, initProgress?.bytesTotal ? initProgress.percent : 45))}%` }}
+              className={`h-full bg-gradient-to-r from-monokai-green via-monokai-cyan to-monokai-yellow rounded-full transition-all duration-200 ease-out ${percent === null ? 'motion-safe:animate-pulse' : ''}`}
+              style={{ width: `${percent ?? 45}%` }}
             />
           </div>
-          <div className="flex items-center justify-between w-full text-[11px] font-mono text-monokai-comment">
+          <div className="flex items-center justify-between w-full gap-2 text-[11px] font-mono text-monokai-comment">
+            <span role="status">{status}</span>
             <span>
-              {initProgress && initProgress.bytesTotal > 0
-                ? (initProgress.percent >= 100 ? '正在配置工作区元数据与 VFS...' : `正在加载内核组件 (${initProgress.loadedMb} / ${initProgress.totalMb} MB)`)
-                : '正在初始化 DuckDB 工作区…'}
+              {percent !== null ? `${percent}%` : downloading && initProgress.bytesLoaded > 0
+                ? `${(initProgress.bytesLoaded / 1048576).toFixed(1)} MB`
+                : ''}
             </span>
-            <span>{initProgress && initProgress.bytesTotal > 0 ? `${initProgress.percent}%` : ''}</span>
           </div>
         </div>
       </div>

@@ -2,11 +2,10 @@ import { inspectionReadSet } from './workbench/sqlDebugger';
 import * as duckdb from '@duckdb/duckdb-wasm';
 import duckdb_wasm from '@duckdb/duckdb-wasm/dist/duckdb-eh.wasm?url';
 import duckdb_worker from '@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url';
-// Vite worker constructor — preferred path; falls back to classic Worker(url) below.
-import DuckDBWorkerCtor from '@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?worker';
 import { ColumnStats, ImportOptions, EnrichedColumnStats, ObjectRef, QueryResult } from '../types';
 import { ONTOLOGY_CREATE_STATEMENTS, ONTOLOGY_SEED_STATEMENTS } from '../components/Library/ontologyDataModel';
 import { workbookIO } from './workbookIO';
+import { startDuckDBKernel } from './duckdbKernelStartup';
 import { allocateExcelTableNames } from './importTableNames';
 import { splitSqlStatements as splitScriptStatements } from './dataflow/sqlToWorkflowParser';
 import { stripSqlHeader } from './sqlScript';
@@ -385,97 +384,47 @@ class DuckDBService {
 
   async init(): Promise<void> {
     if (this.isInitialized) return;
-    if (this.initPromise) {
+    const pendingInit = this.initPromise;
+    if (pendingInit) {
       try {
-        await this.initPromise;
-        return;
-      } catch (err) {
-        this.initPromise = null;
-        throw err;
+        return await pendingInit;
+      } catch (error) {
+        if (this.initPromise === pendingInit) this.initPromise = null;
+        throw error;
       }
     }
 
     const runInit = async () => {
       let preferredCatalog: string | null = null;
       try { preferredCatalog = localStorage.getItem('duckdb-active-catalog'); } catch { /* optional preference */ }
-      // --- FORCE REFRESH CHECK ---
-      console.log("%c!!! DUCKDB SERVICE INITIATING (V5 - VITE BUNDLED) !!!", "background: green; color: white; font-size: 20px");
-
-      // --- SERVICE WORKER KILL SWITCH ---
-      if ('serviceWorker' in navigator) {
-        try {
-          const registrations = await navigator.serviceWorker.getRegistrations();
-          for (const registration of registrations) {
-            console.warn(`[DuckDB] Unregistering Service Worker: ${registration.scope}`);
-            await registration.unregister();
-          }
-        } catch (e) {
-          console.warn("[DuckDB] SW Cleanup failed", e);
-        }
-      }
-
-      // Use Vite-bundled assets (guaranteed to be v1.28.0 from package.json)
-      const mainModuleURL = duckdb_wasm;
-      const mainWorkerURL = duckdb_worker;
-
-      console.log(`[DuckDB] Target Worker URL: ${mainWorkerURL}`);
-
-      // Prefer Vite's ?worker constructor (blob URL, correctly typed).
-      // Fallback: classic Worker(url) — duckdb-browser-eh.worker.js is an IIFE bundle,
-      // so NEVER pass { type: 'module' } (that silently hangs instantiate()).
-      const createWorker = (): Worker => {
-        try {
-          return new DuckDBWorkerCtor();
-        } catch (e) {
-          console.warn('[DuckDB] Vite ?worker ctor failed, falling back to Worker(url)', e);
-          return new Worker(mainWorkerURL);
-        }
+      const logger: duckdb.Logger = {
+        log(entry: duckdb.LogEntryVariant) {
+          const msg = typeof entry.value === 'string' ? entry.value : '';
+          if (/Table with name|Catalog Error|does not exist/i.test(msg)) return;
+          console.log(`[DuckDB] [${duckdb.getLogLevelLabel(entry.level)}] ${msg}`);
+        },
       };
 
-      let worker: Worker | null = createWorker();
-      try {
-        // Custom logger that silences "table does not exist" / "Catalog Error" noise.
-        // DuckDB logs these at INFO level (not ERROR), so we filter by message content only.
-        // duckdb.Logger is an interface, not a class — implement it directly.
-        const logger: duckdb.Logger = {
-          log(entry: duckdb.LogEntryVariant) {
-            const msg = typeof entry.value === 'string' ? entry.value : '';
-            if (/Table with name|Catalog Error|does not exist/i.test(msg)) return;
-            console.log(`[DuckDB] [${duckdb.getLogLevelLabel(entry.level)}] ${msg}`);
+      this.db = await startDuckDBKernel(
+        duckdb_wasm,
+        [
+          () => new Worker(duckdb_worker),
+          async () => {
+            const { default: InlineDuckDBWorker } = await withTimeout(
+              import('@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?worker&inline'),
+              25_000,
+              'DuckDB 备用 Worker 加载超时。',
+            );
+            return new InlineDuckDBWorker();
+          },
+        ],
+        logger,
+        progress => {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('duckdb-init-progress', { detail: progress }));
           }
-        };
-
-        this.db = new duckdb.AsyncDuckDB(logger, worker);
-        await withTimeout(
-          this.db.instantiate(mainModuleURL, null, (progress: duckdb.InstantiationProgress) => {
-            if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-              const bytesLoaded = progress.bytesLoaded || 0;
-              const bytesTotal = progress.bytesTotal || 0;
-              const percent = bytesTotal > 0 ? Math.min(100, Math.round((bytesLoaded / bytesTotal) * 100)) : 0;
-              window.dispatchEvent(
-                new CustomEvent('duckdb-init-progress', {
-                  detail: {
-                    bytesLoaded,
-                    bytesTotal,
-                    percent,
-                    loadedMb: (bytesLoaded / (1024 * 1024)).toFixed(1),
-                    totalMb: (bytesTotal / (1024 * 1024)).toFixed(1),
-                  }
-                })
-              );
-            }
-          }),
-          60000,
-          'DuckDB WASM 内核加载超时'
-        );
-        worker = null; // ownership transferred to AsyncDuckDB on success
-      } catch (err) {
-        try { worker?.terminate(); } catch { /* ignore */ }
-        worker = null;
-        try { await this.db?.terminate(); } catch { /* ignore */ }
-        this.db = null;
-        throw err;
-      }
+        },
+      );
 
       // Open the legacy workspace as DuckDB's primary OPFS file. DuckDB-Wasm's
       // OPFS ATTACH path needs a persistent primary file for writable domains.
@@ -631,13 +580,17 @@ class DuckDBService {
       // Keep the snapshot untouched as a backup; OPFS catalogs own live data.
     };
 
-    this.initPromise = runInit();
-    try {
-      await this.initPromise;
-    } catch (err) {
+    this.initPromise = runInit().catch(async error => {
+      if (!this.isInitialized && this.db) {
+        try { await this.db.terminate(); } catch { /* Keep the original startup error. */ }
+        this.db = null;
+        this.conn = null;
+        this.readConn = null;
+      }
       this.initPromise = null;
-      throw err;
-    }
+      throw error;
+    });
+    return this.initPromise;
   }
 
   /**
