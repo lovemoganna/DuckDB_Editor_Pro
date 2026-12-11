@@ -53,7 +53,7 @@ interface WorkbenchViewProps {
   schema?: ColumnInfo[];
   profileData?: any;
   initialDataFlowActive?: boolean;
-  onNavigateToDataFlow?: () => void;
+  onNavigateToDataFlow?: (tableName?: string) => void;
   onWorkspaceChange?: (tabs: SqlQueryTab[], activeTabId: string) => void;
 }
 
@@ -1101,16 +1101,6 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     }
   }, [onRefreshTables]);
 
-  const handleAddToDataFlow = useCallback(async (tableName: string) => {
-    try {
-      await useWorkflowStore.getState().addSourceNodeForTable(tableName);
-      setIsDataFlowActive(true);
-      toastService.success(`已将表 "${tableName}" 添加至数据流画布`);
-    } catch (err: any) {
-      toastService.error(`添加至数据流失败: ${err?.message || String(err)}`);
-    }
-  }, []);
-
   if (failedCatalog === activeCatalog) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 bg-monokai-bg px-4 text-sm text-monokai-fg">
@@ -1162,7 +1152,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               onAddDataSource={onAddDataSource}
               onDeleteTable={handleDeleteTable}
               onDeleteView={handleDeleteView}
-              onAddToDataFlow={handleAddToDataFlow}
+              onLocateInDataFlow={onNavigateToDataFlow}
               onInsertTableName={handleInsertTableName}
               onCreateTable={() => window.dispatchEvent(new CustomEvent('open-create-table-modal'))}
               onCreateView={() => window.dispatchEvent(new CustomEvent('open-create-view-modal'))}
