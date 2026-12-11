@@ -230,24 +230,44 @@ try {
   await project.getByRole('checkbox',{name:/持久化保存/}).check();
   await project.getByRole('button',{name:'创建并打开'}).click();
   await project.waitFor({state:'hidden',timeout:60000});
-  await banner.getByRole('button',{name:/sql_debugger_opfs.*OPFS/}).waitFor();
+  await banner.getByRole('button',{name:/sql_debugger_opfs.*OPFS|持久库 · sql_debugger_opfs/}).waitFor();
   const sqlTab=page.getByRole('tab',{name:'SQL',exact:true});
   await sqlTab.click();
-  await write('CREATE TABLE debugger_saved (i INTEGER);\nINSERT INTO debugger_saved VALUES (408);\nSELECT i FROM debugger_saved');
+  const savedDraft = 'CREATE TABLE debugger_saved (i INTEGER);\nINSERT INTO debugger_saved VALUES (408);\nSELECT i FROM debugger_saved';
+  await page.evaluate(expected => {
+    const trackDraftSave = () => {
+      const editor = document.querySelector('[aria-label="SQL 查询编辑器"]');
+      if (editor?.textContent !== expected) return;
+      const root = document.documentElement;
+      root.dataset.testDraftUpdates = String(Number(root.dataset.testDraftUpdates || 0) + 1);
+    };
+    window.addEventListener('workbench-draft-state', trackDraftSave);
+  }, savedDraft.replaceAll('\n', ''));
+  await write(savedDraft);
   await runAll();
   await cell(408).waitFor();
   await waitStage('第 3 行 · SQL · 成功');
+  await page.waitForFunction(() => Number(document.documentElement.dataset.testDraftUpdates) >= 2);
   await page.reload({waitUntil:'commit'});
   await page.getByRole('button',{name:'新建查询',exact:true}).first().click({timeout:60000});
-  await banner.getByRole('button',{name:/sql_debugger_opfs.*OPFS/}).waitFor();
+  await banner.getByRole('button',{name:/sql_debugger_opfs.*OPFS|持久库 · sql_debugger_opfs/}).waitFor();
   await sqlTab.click();
-  await write('WITH saved AS (SELECT i FROM debugger_saved) SELECT * FROM saved');
+  const inspectionSql = 'WITH saved AS (SELECT i FROM debugger_saved) SELECT * FROM saved';
+  await write(inspectionSql);
   await page.getByRole('button',{name:'检查 CTE saved'}).click();
   await cell(408).waitFor();
   assert.match(await stages.locator('option:checked').textContent(),/CTE saved · 成功/);
   await page.screenshot({path:`${out}/07-opfs-reload.png`,animations:'disabled'});
+  const queryTabs = page.getByRole('tablist', { name: 'SQL 查询标签页' });
+  assert.equal(await queryTabs.getByRole('tab', { name: /查询 2/, selected: true }).count(), 1);
+  assert.equal(await editor.textContent(), inspectionSql);
+  await queryTabs.getByRole('tab', { name: /query_1.sql/ }).click();
+  await page.waitForFunction(expected =>
+    document.querySelector('[aria-label="SQL 查询编辑器"]')?.textContent === expected,
+    savedDraft.replaceAll('\n', ''),
+  );
   assert.deepEqual(failures,[]);
-  console.log('PASS OPFS create, Run All write, reload, and CTE inspection of persisted row 408');
+  console.log('PASS OPFS create, Run All write, reload, CTE inspection of persisted row 408, and unchanged restored draft');
 } catch(error) {
   const page=browser.contexts()[0]?.pages()[0];
   if(page){console.log((await page.locator('body').ariaSnapshot()).slice(-6800)); await page.screenshot({path:`${out}/failure.png`});}

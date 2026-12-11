@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkbenchView } from './WorkbenchView';
 import { useAppStore } from '../../hooks/store/useAppStore';
@@ -15,13 +15,17 @@ vi.mock('react-chartjs-2', () => ({
 }));
 
 beforeEach(() => {
+  vi.spyOn(dbService, 'getDomainSetting').mockResolvedValue(null);
   useAppStore.getState().clearPending();
   useAppStore.getState().setCurrentDatabase('memory');
   for (const key of ['left-open', 'right-open', 'right-mode', 'right-ai-tab']) localStorage.removeItem(`duckdb-sql-${key}`);
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 describe('WorkbenchView BRD v1.0 & Ultimate Mockup Architecture', () => {
   const defaultProps = {
@@ -41,22 +45,57 @@ describe('WorkbenchView BRD v1.0 & Ultimate Mockup Architecture', () => {
   };
 
   it('consumes the home new-query intent once after workspace restoration', async () => {
-    const savedWorkspace = vi.spyOn(dbService, 'getDomainSetting').mockResolvedValue(null);
+    let restoreWorkspace!: (workspace: unknown) => void;
+    vi.mocked(dbService.getDomainSetting).mockReturnValueOnce(new Promise(resolve => {
+      restoreWorkspace = resolve;
+    }));
     useAppStore.getState().setPendingNewQuery(true);
-    try {
-      const view = render(<WorkbenchView {...defaultProps}/>);
-      expect(useAppStore.getState().pendingNewQuery).toBe(true);
-      const queryTab = await screen.findByRole('tab', { name: /查询 2/ });
-      expect(queryTab).toHaveAttribute('aria-selected', 'true');
-      expect(useAppStore.getState().pendingNewQuery).toBe(false);
-      view.rerender(<WorkbenchView {...defaultProps}/>);
-      expect(screen.queryByText('查询 3')).toBeNull();
-      expect(screen.getByText(/等待执行查询/)).toBeTruthy();
-    } finally { savedWorkspace.mockRestore(); }
+    const view = render(<WorkbenchView {...defaultProps}/>);
+    expect(screen.getByRole('status')).toHaveTextContent('正在恢复 SQL 工作区');
+    expect(screen.queryByRole('textbox', { name: 'SQL 查询编辑器' })).toBeNull();
+    expect(useAppStore.getState().pendingNewQuery).toBe(true);
+
+    await act(async () => {
+      restoreWorkspace({
+        tabs: [{ id: 'saved', title: 'saved.sql', sql: 'SELECT 408', isDirty: true }],
+        activeTabId: 'saved',
+      });
+    });
+    const queryTab = await screen.findByRole('tab', { name: /查询 2/ });
+    expect(queryTab).toHaveAttribute('aria-selected', 'true');
+    const editor = screen.getByRole('textbox', { name: 'SQL 查询编辑器' });
+    expect(editor).toHaveTextContent(/^$/);
+    expect(useAppStore.getState().pendingNewQuery).toBe(false);
+
+    view.rerender(<WorkbenchView {...defaultProps}/>);
+    expect(screen.queryByText('查询 3')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: /saved.sql/ }));
+    await waitFor(() => expect(editor).toHaveTextContent('SELECT 408'));
   });
 
-  it('renders unified 4-core-area workbench matching final blueprint and AI Assistant', () => {
+  it('keeps a saved draft intact when loading fails and restores it on retry', async () => {
+    vi.mocked(dbService.getDomainSetting).mockRejectedValueOnce(new Error('transient catalog read failure'));
+    const saveWorkspace = vi.spyOn(dbService, 'saveDomainSetting').mockResolvedValue(undefined);
+    const view = render(<WorkbenchView {...defaultProps} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('无法恢复 SQL 工作区');
+    expect(screen.queryByRole('textbox', { name: 'SQL 查询编辑器' })).toBeNull();
+    view.unmount();
+    expect(saveWorkspace).not.toHaveBeenCalled();
+
+    vi.mocked(dbService.getDomainSetting).mockRejectedValueOnce(new Error('transient catalog read failure'))
+      .mockResolvedValueOnce({
+        tabs: [{ id: 'saved', title: 'saved.sql', sql: 'SELECT 408', isDirty: true }],
+        activeTabId: 'saved',
+      });
     render(<WorkbenchView {...defaultProps} />);
+    fireEvent.click(await screen.findByRole('button', { name: '重试恢复' }));
+    const editor = await screen.findByRole('textbox', { name: 'SQL 查询编辑器' });
+    await waitFor(() => expect(editor).toHaveTextContent('SELECT 408'));
+  });
+
+  it('renders unified 4-core-area workbench matching final blueprint and AI Assistant', async () => {
+    render(<WorkbenchView {...defaultProps} />);
+    await screen.findByRole('textbox', { name: 'SQL 查询编辑器' });
 
     // 1. Data Explorer — desktop viewport keeps left rail open
     expect(screen.getByText('数据资源浏览')).toBeTruthy();
@@ -101,10 +140,11 @@ describe('WorkbenchView BRD v1.0 & Ultimate Mockup Architecture', () => {
     expect(screen.getAllByText('就绪').length).toBeGreaterThan(0);
   });
 
-  it('keeps both drawer toggles reachable on phone-sized viewports', () => {
+  it('keeps both drawer toggles reachable on phone-sized viewports', async () => {
     const previousWidth = window.innerWidth;
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
     render(<WorkbenchView {...defaultProps} />);
+    await screen.findByRole('textbox', { name: 'SQL 查询编辑器' });
 
     expect(screen.queryByText('数据资源浏览')).toBeNull();
     expect(screen.queryByText('数据探查')).toBeNull();
@@ -116,6 +156,7 @@ describe('WorkbenchView BRD v1.0 & Ultimate Mockup Architecture', () => {
   it('closes the compact right panel with Escape and restores trigger focus', async () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
     render(<WorkbenchView {...defaultProps} />);
+    await screen.findByRole('textbox', { name: 'SQL 查询编辑器' });
 
     const trigger = screen.getByRole('button', { name: '检查器' });
     fireEvent.click(trigger);
@@ -125,8 +166,9 @@ describe('WorkbenchView BRD v1.0 & Ultimate Mockup Architecture', () => {
     await waitFor(() => expect(screen.queryByText('数据探查')).toBeNull());
     await waitFor(() => expect(trigger).toHaveFocus());
   });
-  it('supports opening Runtime Center modal when clicking status bar indicator', () => {
+  it('supports opening Runtime Center modal when clicking status bar indicator', async () => {
     render(<WorkbenchView {...defaultProps} />);
+    await screen.findByRole('textbox', { name: 'SQL 查询编辑器' });
 
     const readyBtn = screen.getByTitle('查看 DuckDB WASM 引擎与扩展运行时状态');
     fireEvent.click(readyBtn);
@@ -136,8 +178,9 @@ describe('WorkbenchView BRD v1.0 & Ultimate Mockup Architecture', () => {
     expect(screen.getByText('立即 Checkpoint')).toBeTruthy();
   });
 
-  it('supports switching to AI 解释 and AI 分析 from toolbar', () => {
+  it('supports switching to AI 解释 and AI 分析 from toolbar', async () => {
     render(<WorkbenchView {...defaultProps} />);
+    await screen.findByRole('textbox', { name: 'SQL 查询编辑器' });
 
     fireEvent.click(screen.getByRole('button', { name: 'AI 解释' }));
 
@@ -153,8 +196,9 @@ describe('WorkbenchView BRD v1.0 & Ultimate Mockup Architecture', () => {
     ).toBeTruthy();
   });
 
-  it('supports opening Linear Feedback & Issue Tracking modal from status bar', () => {
+  it('supports opening Linear Feedback & Issue Tracking modal from status bar', async () => {
     render(<WorkbenchView {...defaultProps} />);
+    await screen.findByRole('textbox', { name: 'SQL 查询编辑器' });
 
     fireEvent.click(screen.getByRole('button', { name: '反馈' }));
 
@@ -163,8 +207,9 @@ describe('WorkbenchView BRD v1.0 & Ultimate Mockup Architecture', () => {
     expect(screen.getAllByText(/JetBrains Mono/).length).toBeGreaterThan(0);
   });
 
-  it('renders clean divider status bar without redundant font or engine label noise', () => {
+  it('renders clean divider status bar without redundant font or engine label noise', async () => {
     render(<WorkbenchView {...defaultProps} />);
+    await screen.findByRole('textbox', { name: 'SQL 查询编辑器' });
 
     expect(screen.queryByText('DuckDB SQL')).toBeNull();
     expect(screen.queryByText('字体:')).toBeNull();

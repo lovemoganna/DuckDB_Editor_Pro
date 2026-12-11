@@ -167,10 +167,13 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [tabs, setTabs] = useState<SqlQueryTab[]>([{ id: 'tab-1', title: 'query_1.sql', sql: '', isDirty: false }]);
   const [activeTabId, setActiveTabId] = useState<string>('tab-1');
   const [loadedCatalog, setLoadedCatalog] = useState<string | null>(null);
+  const [failedCatalog, setFailedCatalog] = useState<string | null>(null);
+  const [restoreAttempt, setRestoreAttempt] = useState(0);
 
   useEffect(() => {
     let active = true;
     setLoadedCatalog(null);
+    setFailedCatalog(null);
     setTabs([{ id: 'tab-1', title: 'query_1.sql', sql: '', isDirty: false }]);
     setActiveTabId('tab-1');
     void dbService.getDomainSetting<{ tabs: SqlQueryTab[]; activeTabId: string; schemaName?:string }>('workbench-workspace', activeCatalog)
@@ -192,11 +195,15 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           setTabs(cleanTabs);
           setActiveTabId(cleanTabs.some((tab) => tab.id === workspace!.activeTabId) ? workspace.activeTabId : cleanTabs[0].id);
         }
+        setLoadedCatalog(activeCatalog);
       })
-      .catch((error) => console.warn('[Workbench] Saved workspace could not be loaded', error))
-      .finally(() => { if (active) setLoadedCatalog(activeCatalog); });
+      .catch((error) => {
+        if (!active) return;
+        console.warn('[Workbench] Saved workspace could not be loaded', error);
+        setFailedCatalog(activeCatalog);
+      });
     return () => { active = false; };
-  }, [activeCatalog]);
+  }, [activeCatalog, restoreAttempt]);
 
   // Execution state & Results
   const [isRunning, setIsRunning] = useState<boolean>(false);
@@ -616,8 +623,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
   useEffect(() => {
     if (loadedCatalog !== activeCatalog || !pendingNewQuery) return;
-    useAppStore.getState().setPendingNewQuery(false);
     handleAddTab();
+    useAppStore.getState().setPendingNewQuery(false);
   }, [loadedCatalog, activeCatalog, pendingNewQuery, handleAddTab]);
 
   // Sync and consume pendingSql from other tabs/navigation.
@@ -629,12 +636,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       const sqlToInject = pendingSql;
       const openForAi = Boolean(useAppStore.getState().pendingAiPanel);
       const openForChart = Boolean(useAppStore.getState().pendingChartConfig);
-      setPendingSql('');
       handleAddTab(
         sqlToInject,
         openForChart ? '可视化查询' : openForAi ? '待解释查询' : '注入查询',
         !openForAi,
       );
+      setPendingSql('');
       if (openForChart) {
         useAppStore.getState().setPendingChartConfig(null);
         // Wait for query result panel to mount, then switch to chart subtab
@@ -1103,6 +1110,32 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       toastService.error(`添加至数据流失败: ${err?.message || String(err)}`);
     }
   }, []);
+
+  if (failedCatalog === activeCatalog) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 bg-monokai-bg px-4 text-sm text-monokai-fg">
+        <p role="alert">无法恢复 SQL 工作区，已保存的草稿未被覆盖。</p>
+        <button
+          type="button"
+          className="rounded-md border border-monokai-border-strong px-3 py-1.5 hover:bg-monokai-surface"
+          onClick={() => {
+            setFailedCatalog(null);
+            setRestoreAttempt(attempt => attempt + 1);
+          }}
+        >
+          重试恢复
+        </button>
+      </div>
+    );
+  }
+
+  if (loadedCatalog !== activeCatalog || pendingNewQuery || pendingSql?.trim()) {
+    return (
+      <div role="status" className="flex h-full items-center justify-center bg-monokai-bg px-4 text-sm text-monokai-fg/70">
+        正在恢复 SQL 工作区…
+      </div>
+    );
+  }
 
   return (
     <div className="sql-workbench flex h-full w-full flex-col bg-monokai-bg overflow-hidden select-none font-sans relative text-monokai-fg text-xs">
