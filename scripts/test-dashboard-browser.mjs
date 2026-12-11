@@ -29,7 +29,7 @@ try {
   page=await context.newPage();
   page.on('pageerror',error=>errors.push(error.message));
   page.on('console',message=>{if(message.type()==='error')errors.push(message.text());});
-  console.log('Loading real DuckDB dashboard acceptance surface');
+  console.log('Loading DuckDB dashboard acceptance surface');
   await page.goto(url,{waitUntil:'commit',timeout:60000});
   const cards=page.locator('[data-widget-id]');
   const kpi=page.locator('[data-widget-id="kpi"]');
@@ -40,14 +40,14 @@ try {
   assert.equal(await cards.count(),3);
   assert.equal(await page.getByRole('note').count(),1);
   assert.equal(await page.locator('[data-widget-id="table"] [data-result-total]').getAttribute('data-result-total'),'9');
-  check('real readonly baseline loads three saved widgets and nine detail rows');
+  check('readonly DuckDB fixture loads three saved widgets and nine detail rows');
   const original=(await stored())[0];
   const initial=await layout();
   await page.getByRole('button',{name:'筛选渠道',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('[data-widget-id="table"] [data-result-total]')?.getAttribute('data-result-total')==='5');
   await loaded();
   assert.deepEqual(await layout(),initial);
-  check('real channel filtering changes rows without moving cards');
+  check('channel filtering changes rows without moving cards');
   await page.getByRole('button',{name:'清除渠道',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('[data-widget-id="table"] [data-result-total]')?.getAttribute('data-result-total')==='9');
   await loaded();

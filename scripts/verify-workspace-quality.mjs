@@ -22,13 +22,13 @@ const screenshot = async name => {
 const home = () => page.getByRole('button', { name: 'DuckDB Studio · 返回首页仪表盘', exact: true }).click();
 const geometry = async () => {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'document overflows horizontally');
-  const bounds = await page.locator('.workspace-welcome button').evaluateAll(elements => elements.map(element => element.getBoundingClientRect().toJSON()));
+  const bounds = await page.locator('.studio-masthead-actions button').evaluateAll(elements => elements.map(element => element.getBoundingClientRect().toJSON()));
   for (const rect of bounds) assert.ok(rect.width > 0 && rect.height >= 36 && rect.x >= 0 && rect.right <= page.viewportSize().width, 'unreachable welcome action');
 };
 try {
   await context.tracing.start({ screenshots: true, snapshots: true });
   await page.goto(base, { waitUntil: 'commit', timeout: 60000 });
-  await page.locator('.workspace-welcome').waitFor({ timeout: 120000 });
+  await page.locator('.studio-masthead--welcome').waitFor({ timeout: 120000 });
   const initialResources = await page.evaluate(() => performance.getEntriesByType('resource').map(entry=>entry.name));
   assert.ok(!initialResources.some(url=>/\/(?:ImportWizard|WorkbenchView|elk\.bundled)[^/]*\.(?:tsx?|js)/.test(url)), 'unused tools or layout engine fetched on first-run home');
   await writeFile(path.join(output,'initial-resources.json'),JSON.stringify(initialResources,null,2));
@@ -43,17 +43,17 @@ try {
     }
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.locator('.workspace-resource-sidebar').waitFor();
-    const themeCheck = await page.locator('.welcome-description').evaluate(element => {
+    const themeCheck = await page.locator('.studio-masthead-description').evaluate(element => {
       const canvas = document.createElement('canvas'); const ctx = canvas.getContext('2d');
       const rgb = color => { ctx.fillStyle = color; ctx.fillRect(0, 0, 1, 1); return Array.from(ctx.getImageData(0, 0, 1, 1).data).slice(0, 3); };
       const luminance = channels => channels.map(c => c / 255).map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4).reduce((total, c, i) => total + c * [.2126, .7152, .0722][i], 0);
-      const theme = getComputedStyle(document.documentElement);
+      const theme = getComputedStyle(element.closest('.studio-masthead'));
       const palette = [
         ['.analysis-home', 'backgroundColor', '--monokai-bg'],
         ['.workspace-resource-sidebar', 'backgroundColor', '--monokai-sidebar'],
-        ['.workspace-welcome-import', 'backgroundColor', '--monokai-accent'],
-        ['.workspace-welcome-import', 'color', '--monokai-on-accent'],
-        ['.workspace-welcome-query', 'color', '--monokai-accent'],
+        ['.studio-masthead--welcome .studio-action--primary', 'backgroundColor', '--studio-accent'],
+        ['.studio-masthead--welcome .studio-action--primary', 'color', '--studio-on-accent'],
+        ['.studio-masthead--welcome .studio-action:not(.studio-action--primary)', 'color', '--studio-ink'],
       ];
       const mismatches = palette.filter(([selector, property, token]) => {
         const actual = getComputedStyle(document.querySelector(selector))[property];
@@ -63,14 +63,14 @@ try {
         const [high, low] = [luminance(rgb(fg)), luminance(rgb(bg))].sort((a, b) => b - a);
         return (high + .05) / (low + .05);
       };
-      const button = getComputedStyle(document.querySelector('.workspace-welcome-import'));
-      const bg = getComputedStyle(element.closest('.analysis-home')).backgroundColor;
+      const button = getComputedStyle(document.querySelector('.studio-masthead--welcome .studio-action--primary'));
+      const bg = getComputedStyle(element.closest('.studio-masthead')).backgroundColor;
       return { contrast: contrast(getComputedStyle(element).color, bg), buttonContrast: contrast(button.color, button.backgroundColor), mismatches };
     });
-    assert.deepEqual(themeCheck.mismatches, [], `${theme} homepage colors must match the active Monokai palette`);
+    assert.deepEqual(themeCheck.mismatches, [], `${theme} homepage colors must match the active workspace palette`);
     assert.ok(themeCheck.contrast >= 4.5, `body contrast ${themeCheck.contrast}`);
     assert.ok(themeCheck.buttonContrast >= 4.5, `import button contrast ${themeCheck.buttonContrast}`);
-    pass(`${theme}: Monokai palette, six viewport layouts and body contrast ${themeCheck.contrast.toFixed(2)}:1`);
+    pass(`${theme}: workspace palette, six viewport layouts and body contrast ${themeCheck.contrast.toFixed(2)}:1`);
   }
   await page.setViewportSize({ width: 1440, height: 1000 });
   const display = await context.newCDPSession(page);
@@ -88,25 +88,26 @@ try {
   await page.setViewportSize({ width: 1440, height: 1000 });
   pass('125% equivalent display keeps primary homepage actions in view');
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  assert.equal(await page.locator('.workspace-welcome').evaluate(el => getComputedStyle(el).animationName), 'none');
-  pass('reduced motion disables welcome entrance');
+  assert.equal(await page.locator('.studio-masthead--welcome').evaluate(el => getComputedStyle(el).animationName), 'none');
+  await page.locator('.columnar-scene[data-renderer="poster"]').waitFor();
+  pass('reduced motion uses the static columnar view');
   await page.getByRole('button', { name: '导入数据', exact: true }).click();
   await page.getByRole('heading', { name: /数据导入/ }).waitFor();
   await screenshot('import-entry');
   await page.getByRole('button', { name: '取消', exact: true }).click();
-  await page.locator('.workspace-welcome').waitFor();
+  await page.locator('.studio-masthead--welcome').waitFor();
   const droppedFile = await page.evaluateHandle(() => {
     const transfer = new DataTransfer();
     transfer.items.add(new File(['id,label\n1,homepage_preview_value\n'], 'homepage-qa.csv', { type: 'text/csv' }));
     return transfer;
   });
-  const dropZone = page.locator('.workspace-welcome-drop');
+  const dropZone = page.locator('.studio-masthead--welcome');
   await dropZone.dispatchEvent('dragover', { dataTransfer: droppedFile });
   await dropZone.dispatchEvent('drop', { dataTransfer: droppedFile });
   await droppedFile.dispose();
   await page.getByText('homepage_preview_value', { exact: true }).first().waitFor();
   await page.getByRole('button', { name: '取消', exact: true }).click();
-  await page.locator('.workspace-welcome').waitFor();
+  await page.locator('.studio-masthead--welcome').waitFor();
   pass('homepage drop zone opens the existing CSV preview');
   await page.getByRole('button', { name: '打开数据库管理', exact: true }).click();
   await page.getByRole('dialog').waitFor();
@@ -184,7 +185,7 @@ try {
   await editor.getByText(/homepage_draft/).waitFor();
   await editor.fill('');
   await home();
-  await page.locator('.workspace-welcome').waitFor();
+  await page.locator('.studio-masthead--welcome').waitFor();
   pass('import, database management, fresh SQL and saved drafts use real workflows');
 
   const switcher = page.getByTitle('切换待分析数据库 / Schema');
@@ -279,7 +280,7 @@ try {
   await page.screenshot({path:path.join(output,'chart-mobile-keyboard-scroll.png'),animations:'disabled'});
   pass('narrow chart explains overflow and supports native keyboard scrolling');
   await page.setViewportSize({ width: 1440, height: 1000 });
-  assert.equal(await page.locator('.workspace-welcome').count(), 0);
+  assert.equal(await page.locator('.studio-masthead--welcome').count(), 0);
   pass(`readonly baseline has ${real} actual rows; populated workspace replaces first-run state`);
   await page.getByRole('tab', { name: 'SQL', exact: true }).click();
   await page.getByRole('toolbar', { name: 'SQL 工作区工具栏' }).waitFor();

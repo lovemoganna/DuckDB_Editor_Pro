@@ -216,8 +216,6 @@ export const DataIdeMissionControl: React.FC<DataIdeMissionControlProps> = ({
         analysisContexts={analysisContexts}
         onSwitchAnalysisContext={onSwitchAnalysisContext}
         onNavigate={onNavigate}
-        onOpenImport={contextMismatch || showWelcome ? undefined : onOpenImport}
-        onNewQuery={showWelcome ? undefined : handleNewQuery}
         onGenerateChart={handleGenerateChart}
         onContinueAnalysis={handleContinueAnalysis}
         onRefresh={onRefresh}
@@ -238,6 +236,11 @@ export const DataIdeMissionControl: React.FC<DataIdeMissionControlProps> = ({
           </div>}
         </div>
       )}
+      <WorkspaceWelcome
+        showWelcome={showWelcome}
+        onImport={contextMismatch ? undefined : onOpenImport}
+        onNewQuery={handleNewQuery}
+      />
       {!loading && !dataError && !homeBoardError && <WorkspaceResume catalog={currentDatabase} schema={metrics.schemaName || 'main'} history={allHistoryItems} revision={dashboardRefreshTrigger}
         contexts={analysisContexts} onDatabase={catalog=>onSwitchAnalysisContext?.({kind:'database',id:catalog})}
         onManageDatabases={()=>window.dispatchEvent(new CustomEvent('open-project-manager-modal'))}
@@ -254,9 +257,6 @@ export const DataIdeMissionControl: React.FC<DataIdeMissionControlProps> = ({
           if(!querySchema) toastService.info('此历史查询未记录 Schema，执行前请核对分析范围');
           onSelectQuery?.(sql,false);
         }} onAnalysis={record=>openAnalysis({...record,analysisId:record.id})}/> }
-      {showWelcome && <WorkspaceWelcome
-        hasTables={tables.length > 0} onImport={onOpenImport} onNewQuery={handleNewQuery}
-      />}
       {hasData && !contextMismatch && <>
 
       <HomeBoardCanvas
