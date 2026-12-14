@@ -77,12 +77,8 @@ blob-report/
 tmp/
 backup-*/
 output/
-# Keep previously versioned QA evidence visible, without exposing local runs.
-!/output/
-/output/*
-!/output/iteration-archive/
-/output/iteration-archive/*
-!/output/iteration-archive/versioned/
+.playwright-cli/
+.codex-*.txt
 _patch_*
 *.bak
 *.tmp
