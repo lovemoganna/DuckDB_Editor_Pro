@@ -80,3 +80,11 @@ Chromium 连接真实 Gemini `gemini-3.5-flash-lite`。测试仅发送新建的�
 实时 AI 路径使用 `node scripts/test-sql-debugger-ai-browser.mjs`。该脚本读取环境变量 `GEMINI_API_KEY`，可通过 `SQL_DEBUGGER_GEMINI_MODEL` 指定测试模型。
 
 本地产物目录为 `output/playwright/sql-debugger/`。其中 `full-release-1.log` 至 `full-release-4.log` 记录全量分片结果，`base-failures.log` 记录基线复现，`browser-regression.log` 记录浏览器断言。截图 `02-statement-results.png` 至 `07-opfs-reload.png` 对应阶段切换、CTE 结果、原始错误、数据库隔离、性能剖析和 OPFS 重载。补验脚本 `flow-probe.mjs` 记录流程图和 900px 布局，产物为 `browser-dataflow.log`、`08-dataflow.png` 和 `09-narrow.png`。
+
+## 发布后 OPFS 重载回归
+
+原流程在刷新后从首页进入「新建查询」。如果 OPFS 中的 SQL 草稿仍在读取，编辑器会先显示旧标签。此时输入可能写入旧标签，随后打开的新标签无法显示该 CTE 的结果。
+
+工作台现在等草稿和待处理的新建查询都准备好后再显示编辑器。读取失败时可以重试，未恢复的空白工作区不会被写回数据库。
+
+浏览器脚本等待原草稿的保存事件后刷新页面，在新标签中检查 CTE 并核对实际返回值 `408`。再切回恢复的原标签，核对原 SQL 文本是否完整保留。

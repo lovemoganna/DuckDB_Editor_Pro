@@ -44,6 +44,36 @@ jobs:
       - name: Production Build 🏗️
         run: pnpm build
 
+      - name: Preserve assets referenced by cached pages
+        shell: bash
+        run: |
+          # Record only this build so retained files expire on the following deploy.
+          manifest=build-assets.txt
+          (cd dist && find assets -type f | LC_ALL=C sort) > "dist/$manifest"
+
+          published_ref=refs/heads/gh-pages
+          if git ls-remote --exit-code --heads origin "$published_ref" >/dev/null; then
+            git fetch --no-tags --depth=2 origin "$published_ref"
+          else
+            status=$?
+            if [ "$status" -eq 2 ]; then exit 0; fi
+            exit "$status"
+          fi
+
+          published=$(git rev-parse FETCH_HEAD)
+          if git cat-file -e "$published:$manifest" 2>/dev/null; then
+            mapfile -t published_assets < <(git show "$published:$manifest")
+            if [ "${#published_assets[@]}" -gt 0 ]; then
+              git archive "$published" -- "${published_assets[@]}" | tar --skip-old-files -xf - -C dist
+            fi
+          else
+            # The previous deployment had no manifest, and may already have removed older assets.
+            git archive "$published" -- assets | tar --skip-old-files -xf - -C dist
+            if previous=$(git rev-parse --verify "$published^" 2>/dev/null); then
+              git archive "$previous" -- assets | tar --skip-old-files -xf - -C dist
+            fi
+          fi
+
       - name: Deploy to GitHub Pages 🚀
         uses: JamesIves/github-pages-deploy-action@v4
         with:

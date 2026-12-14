@@ -5,12 +5,12 @@ import { AcademyApp } from './AcademyApp';
 import { AcademyResultVerification } from './AcademyResultVerification';
 import { AcademyNotesDrawer } from './AcademyNotesDrawer';
 import { AcademySnippetsDrawer } from './AcademySnippetsDrawer';
-import { duckDBService } from '../../services/duckDBService';
+import { duckDBService } from '../../services/duckdbService';
 import * as notesStorage from '../../services/learnNotesStorage';
 import * as snippetsStorage from '../../services/codeSnippetsStorage';
 
 // Mock duckDBService
-vi.mock('../../services/duckDBService', () => ({
+vi.mock('../../services/duckdbService', () => ({
   duckDBService: {
     executeAndAuditWithMetadata: vi.fn().mockResolvedValue({
       columns: ['id', 'name', 'score', 'status'],

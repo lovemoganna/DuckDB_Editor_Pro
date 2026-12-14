@@ -2,6 +2,7 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../index.css';
+import { loadDashboardFixture, usesPublicDashboardFixture } from './dashboardFixture';
 import { duckDBService } from '../services/duckdbService';
 import { dbService } from '../services/dbService';
 import { HomeBoardCanvas } from '../components/Dashboard/Home/HomeBoardCanvas';
@@ -13,12 +14,8 @@ import type { BoardBrushFilter } from '../components/Dashboard/Home/homeBoardTyp
 const catalog='dashboard_acceptance';
 const table=`${catalog}.main.fiat_transactions`;
 async function setup():Promise<Dashboard> {
-  const response=await fetch('../data/crud-lab/baseline.duckdb');
-  if(!response.ok)throw new Error(`Baseline HTTP ${response.status}`);
-  const bytes=await response.arrayBuffer();
-  const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('');
-  if(hash!=='a16db823884ef4c8a6056214c624eaf12fc12a454e31a93f2ab180b5948cc887')throw new Error('Baseline hash mismatch');
-  await duckDBService.registerFileBuffer('dashboard-acceptance.duckdb',new Uint8Array(bytes));
+  const bytes = await loadDashboardFixture(new URL('../', location.href).href);
+  await duckDBService.registerFileBuffer('dashboard-acceptance.duckdb',bytes);
   await duckDBService.query(`ATTACH 'dashboard-acceptance.duckdb' AS ${catalog} (READ_ONLY)`);
   await duckDBService.query(`USE ${catalog}`);
   useAppStore.setState({currentDatabase:catalog});
@@ -47,9 +44,9 @@ function Acceptance() {
     Object.assign(window,{dashboardAcceptance:{incidents:getDashboardIncidents, stored:()=>dbService.getDashboards(catalog)}});
   },[]);
   return <main className="min-h-screen bg-monokai-bg p-3 text-monokai-fg">
-    <h1>真实数据看板稳定性验收</h1>
+    <h1>{usesPublicDashboardFixture ? '公开测试数据看板验收' : '真实数据看板稳定性验收'}</h1>
     {error&&<p role="alert">{error}</p>}
-    {!board&&!error&&<p role="status">正在读取真实基线…</p>}
+    {!board&&!error&&<p role="status">正在读取验收数据库…</p>}
     <div className="my-3 flex flex-wrap gap-4">
       <button onClick={()=>setRefresh(n=>n+1)}>刷新验收</button>
       <button onClick={()=>setBrush({column:'channel',value:'wire_transfer',sourceWidgetId:'acceptance-control',bindings:{[`table:${JSON.stringify([catalog,'main','fiat_transactions'])}`]:'channel'}})}>筛选渠道</button>

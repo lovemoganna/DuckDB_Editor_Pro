@@ -1,34 +1,55 @@
-import React from 'react';
-import { FilePlus, Upload } from 'lucide-react';
+import { ArrowUpRight, SquareTerminal, Upload } from 'lucide-react';
+import { ColumnarScene } from './ColumnarScene';
 import './WorkspaceWelcome.css';
 
 interface Props {
-  hasTables: boolean;
-  onImport: () => void;
+  showWelcome: boolean;
+  onImport?: () => void;
   onNewQuery: () => void;
 }
 
-export function WorkspaceWelcome({ hasTables, onImport, onNewQuery }: Props) {
+export function WorkspaceWelcome({ showWelcome, onImport, onNewQuery }: Props) {
   return (
-    <section className="workspace-welcome workspace-empty-work" aria-labelledby="workspace-resources-title">
-      <div className="workspace-welcome-intro">
-        <div>
-          <h2 id="workspace-resources-title">{hasTables ? '准备开始分析' : '从数据开始'}</h2>
-          <p className="welcome-description">
-            {hasTables ? '导入数据后即可开始分析，也可以直接编写 SQL。' : '导入文件，预览字段后开始查询与分析。'}
-          </p>
+    <section
+      className={`studio-masthead${showWelcome ? ' studio-masthead--welcome' : ''}`}
+      aria-labelledby="studio-masthead-title"
+    >
+      <div className="studio-masthead-copy">
+        <h2 id="studio-masthead-title" className="studio-masthead-title">DuckDB Studio</h2>
+        {showWelcome && <h3 className="studio-masthead-start">从数据开始</h3>}
+        <p className="studio-masthead-description">
+          {showWelcome ? '导入文件、预览字段，然后用 SQL 探索数据。' : '查询当前数据库，或从下方继续已有草稿与分析。'}
+        </p>
+        <div className="studio-masthead-actions">
+          {showWelcome && onImport && <ImportButton primary onImport={onImport} />}
+          <button
+            type="button"
+            className={`studio-action${showWelcome && onImport ? '' : ' studio-action--primary'}`}
+            onClick={onNewQuery}
+          >
+            <SquareTerminal size={17} aria-hidden="true" />新建查询
+          </button>
+          {!showWelcome && onImport && <ImportButton onImport={onImport} />}
         </div>
+        {showWelcome && onImport && (
+          <p id="workspace-import-formats" className="studio-import-formats">支持拖入 CSV、Excel、JSON、Parquet 或 DuckDB 文件。</p>
+        )}
       </div>
-      <div className="workspace-welcome-drop">
-        <button type="button" className="workspace-welcome-import" aria-describedby="workspace-import-formats" onClick={onImport}>
-          <Upload size={20} aria-hidden="true" />导入数据
-        </button>
-        <p>或拖入文件</p>
-        <p id="workspace-import-formats" className="workspace-welcome-formats">CSV · Excel · JSON · Parquet · DuckDB</p>
-      </div>
-      <button type="button" className="workspace-welcome-query" onClick={onNewQuery}>
-        <FilePlus size={20} aria-hidden="true" /><span>新建查询</span>
-      </button>
+      <ColumnarScene />
     </section>
+  );
+}
+
+function ImportButton({ onImport, primary = false }: { onImport: () => void; primary?: boolean }) {
+  return (
+    <button
+      type="button"
+      className={`studio-action${primary ? ' studio-action--primary' : ''}`}
+      aria-describedby={primary ? 'workspace-import-formats' : undefined}
+      onClick={onImport}
+    >
+      <Upload size={17} aria-hidden="true" />导入数据
+      {primary && <ArrowUpRight className="studio-action-arrow" size={17} aria-hidden="true" />}
+    </button>
   );
 }

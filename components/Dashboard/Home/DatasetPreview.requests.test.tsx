@@ -8,13 +8,13 @@ import { DatasetPreview } from './DatasetPreview';
 import type { DatasetDefinition } from '../../../services/workbench/analysisTypes';
 const transport=vi.hoisted(()=>({read:vi.fn(),guard:vi.fn()}));
 vi.mock('../../../services/duckdbService',()=>({duckDBService:{readQueryBatchWithParams:transport.read,readQueryWithParams:transport.guard}}));
-// Controlled timing/failure only; successful rows are read from the same real funds baseline.
+// Controlled timing/failure only; successful rows are read from DuckDB using the selected fixture.
 let data:Record<string,unknown>[]=[];
 const dataset:DatasetDefinition={id:'fiat',name:'fiat_transactions',kind:'table',catalog:'baseline',schema:'main',table:'fiat_transactions',version:1,sql:'SELECT * FROM baseline.main.fiat_transactions',fields:[{name:'fiat_order_id',type:'VARCHAR'}]};
 const props={dataset,datasets:[dataset],revision:0};
 beforeAll(()=>{
-  const r=spawnSync('duckdb',[resolve('data/crud-lab/baseline.duckdb'),'-readonly','-bail','-json'],{input:'SELECT fiat_order_id FROM fiat_transactions ORDER BY ALL',encoding:'utf8'});
-  if(r.status!==0)throw new Error(r.stderr||'real baseline unavailable');
+  const r=spawnSync('duckdb',[resolve('data/crud-lab', process.env.VITE_DASHBOARD_CI_FIXTURE === '1' ? 'dashboard-ci.duckdb' : 'baseline.duckdb'),'-readonly','-bail','-json'],{input:'SELECT fiat_order_id FROM fiat_transactions ORDER BY ALL',encoding:'utf8'});
+  if(r.status!==0)throw new Error(r.stderr||'DuckDB fixture unavailable');
   data=JSON.parse(r.stdout);expect(data).toHaveLength(25);
 });
 beforeEach(()=>{transport.guard.mockReset().mockResolvedValue([]);transport.read.mockReset();transport.read.mockResolvedValue([[{count:data.length}],data]);});

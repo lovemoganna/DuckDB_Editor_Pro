@@ -1,0 +1,179 @@
+.columnar-scene {
+  --columnar-accent: #cbea64;
+  --columnar-secondary: #728046;
+  --columnar-neutral: #353a34;
+  --columnar-muted: #1c201d;
+  --columnar-edge: #777d67;
+  --columnar-grid: #3a4037;
+  --columnar-caption: #a8ad9e;
+  --columnar-control-bg: #191d19;
+  --columnar-control-border: #3a4235;
+  --columnar-control-selected: #313b24;
+  min-width: 0;
+  margin: 12px 18px 12px 0;
+}
+
+:root[data-theme="light"] .columnar-scene {
+  --columnar-accent: #455d1c;
+  --columnar-secondary: #aabb81;
+  --columnar-neutral: #bec6ac;
+  --columnar-muted: #d7ddcb;
+  --columnar-edge: #6b765a;
+  --columnar-grid: #b8c2a6;
+  --columnar-caption: #526047;
+  --columnar-control-bg: #f4f6ee;
+  --columnar-control-border: #c6cfba;
+  --columnar-control-selected: #e0e8d1;
+}
+
+.columnar-scene-plot {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 2.2;
+  isolation: isolate;
+  overflow: hidden;
+}
+
+.columnar-scene-canvas,
+.columnar-scene-poster {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.columnar-scene-canvas {
+  visibility: hidden;
+}
+
+.columnar-scene[data-renderer="webgl"] .columnar-scene-canvas {
+  visibility: visible;
+}
+
+.columnar-scene[data-renderer="webgl"] .columnar-scene-poster {
+  visibility: hidden;
+}
+
+.columnar-scene-grid {
+  position: absolute;
+  inset: 20% 9% 12%;
+  background-image:
+    linear-gradient(to right, var(--columnar-grid) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--columnar-grid) 1px, transparent 1px);
+  background-size: 8% 14%;
+  opacity: .64;
+  transform: perspective(500px) rotateX(46deg) rotateZ(-13deg) skewX(-16deg);
+  transform-origin: center 58%;
+  mask-image: radial-gradient(ellipse 66% 63% at 50% 46%, #000 45%, transparent 92%);
+}
+
+.columnar-scene-stacks {
+  position: absolute;
+  inset: 23% 16% 19%;
+  display: flex;
+  gap: 3%;
+  transform: rotate(-12deg) skewX(-14deg);
+  transform-origin: center;
+}
+
+.columnar-scene-stack {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6%;
+  padding-block-start: 2%;
+}
+
+.columnar-scene-stack:nth-child(2n) {
+  transform: translateY(-7%);
+}
+
+.columnar-scene-stack > span {
+  display: block;
+  position: relative;
+  height: 15%;
+  border: 1px solid var(--columnar-edge);
+  background: var(--columnar-neutral);
+  box-shadow: 2px 3px 0 var(--columnar-muted);
+}
+
+.columnar-scene-stack[data-projected="true"] > span {
+  background: var(--columnar-secondary);
+}
+
+.columnar-scene-stack[data-projected="true"] > span:first-child {
+  background: var(--columnar-accent);
+}
+
+.columnar-scene[data-mode="projection"] .columnar-scene-stack:not([data-projected="true"]) {
+  opacity: .55;
+}
+
+.columnar-scene[data-mode="projection"] .columnar-scene-stack[data-projected="true"] {
+  transform: translateY(-15%);
+}
+
+.columnar-scene-caption {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: .5rem .75rem;
+  color: var(--columnar-caption);
+  font-size: .6875rem;
+  line-height: 1.45;
+}
+
+.columnar-scene-description {
+  margin-inline-end: auto;
+}
+
+.columnar-scene-modes {
+  display: flex;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--columnar-control-border);
+  border-radius: 5px;
+  background: var(--columnar-control-bg);
+}
+
+.columnar-scene-modes button {
+  min-height: 30px;
+  padding: .25rem .55rem;
+  border-radius: 3px;
+  color: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  font: inherit;
+}
+
+.columnar-scene-modes button:hover {
+  color: var(--columnar-accent);
+}
+
+.columnar-scene-modes button[aria-pressed="true"] {
+  background: var(--columnar-control-selected);
+  color: var(--columnar-accent);
+  font-weight: 650;
+}
+
+.columnar-scene-modes button:focus-visible {
+  outline: 2px solid var(--columnar-accent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 700px) {
+  .columnar-scene { margin: 0 16px 14px; }
+}
+
+@media (max-width: 580px) {
+  .columnar-scene-caption {
+    justify-content: space-between;
+  }
+
+  .columnar-scene-modes button {
+    min-height: 34px;
+  }
+}
