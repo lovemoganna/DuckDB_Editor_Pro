@@ -1,5 +1,10 @@
+import { indentResultJson, isJsonContainer } from '../../services/workbench/resultJson';
+import { moveMenuFocus } from './menuFocus';
+import { compareResultValues } from '../../services/workbench/resultSort';
+import { groupDefaults, filterIssue, aggregateExpression, filteredResultSql, resultPredicate, resultSource } from '../../services/workbench/resultSql';
+import { quoteIdent } from '../../services/databaseCatalog';
 import { ChartRenderer } from '../charts/ChartRenderer';
-import { formatValueBySpec, inferChartUnit, formatTableValue } from '../../utils/chartFormat';
+import { formatValueBySpec, inferChartUnit } from '../../utils/chartFormat';
 import { widgetRowsToChartSpec } from '../../services/analysis/adapters/dashboardWidgetAdapter';
 import { expandChartExport } from '../../utils/chartExport';
 import { wrapChartLabel } from '../../utils/chartSpace';
@@ -14,7 +19,12 @@ import {
   ScatterChart,
   CircleDot,
   GitCommit,
+  Network,
   Download,
+  FileSpreadsheet,
+  FileJson,
+  FileArchive,
+  FileCode,
   ChevronDown,
   ChevronUp,
   Maximize2,
@@ -51,7 +61,13 @@ import {
   SlidersHorizontal,
   TableProperties,
   PieChart,
-  Settings,
+  Columns2,
+  Columns3,
+  Equal,
+  EqualNot,
+  ArrowUp,
+  ArrowUpRight,
+  ArrowDown,
   ArrowRight,
   Lightbulb,
   Replace,
@@ -64,11 +80,10 @@ import {
 } from 'lucide-react';
 import type { QueryResult, ChartConfig, ChartType } from '../../types';
 import { duckDBService } from '../../services/duckdbService';
-import { formatCellValue, formatDate, formatTimestamp, getTypeBadgeStyle } from '../../utils/typeFormatter';
+import { formatCellValue, getTypeBadgeStyle } from '../../utils/typeFormatter';
 import CodeMirror from '@uiw/react-codemirror';
 import { sql } from '@codemirror/lang-sql';
-import { monokai } from '@uiw/codemirror-theme-monokai';
-import { lightEditorTheme } from '../../themes/sqlEditorThemes';
+import { darkEditorTheme, lightEditorTheme } from '../../themes/sqlEditorThemes';
 import { useUiTheme } from '../../services/uiTheme';
 import { EditorView } from '@codemirror/view';
 import { toastService } from '../../services/toastService';
@@ -83,6 +98,7 @@ import { ExecutionPlanView } from '../ExecutionPlan';
 
 const GROUP_SQL_PREVIEW_EXTENSIONS = [
   sql(),
+  EditorView.contentAttributes.of({ 'aria-label': '分组 SQL 预览', 'aria-readonly': 'true' }),
   EditorView.lineWrapping,
   EditorView.editable.of(false),
   EditorView.theme({
@@ -228,7 +244,6 @@ function usesValueMode(kind: ChartKind): boolean {
 export interface SortRule {
   column: string;
   direction: 'asc' | 'desc';
-  priority: number;
 }
 
 export interface FilterRule {
@@ -413,34 +428,45 @@ function measureSansPx(text: string, fontSizePx: number, fontWeight: number | st
   return Math.ceil(ctx.measureText(text).width);
 }
 
+function resultText(value: unknown, type: string) {
+  const timestamp = type.toUpperCase().startsWith('TIMESTAMP') && typeof value === 'number';
+  return formatCellValue(timestamp ? new Date(value) : value, type);
+}
+
 function headerColumnNeed(colName: string, typeLabel: string): number {
   // Stacked header (name above type): width follows the wider of the two lines
   const nameW = measureSansPx(colName, 12, 600);
-  const typeW = measureSansPx(typeLabel, 9, 700);
+  const typeW = measureSansPx(typeLabel, 10, 700);
   const typePill = typeW + 14;
   const cellPad = 20;
   const resizeHandle = 8;
   return Math.max(nameW, typePill) + cellPad + resizeHandle;
 }
 
+function nestedText(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object' || value instanceof Date || ArrayBuffer.isView(value)) return;
+  return JSON.stringify(value, (_, v) => typeof v === 'bigint' ? v.toString() : v);
+}
+
 function isJsonLikeValue(val: unknown): boolean {
   if (val != null && typeof val === 'object') return true;
   if (typeof val !== 'string') return false;
-  const trimmed = val.trim();
-  return (trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'));
+  return isJsonContainer(val);
 }
 
 interface ResultSectionProps {
   result: QueryResult | null;
+  errorSourceLine?: number;
+  onLocateError?: () => void;
   previousResult?: QueryResult | null;
   loading: boolean;
   selectedColumn?: string | null;
   activeTabSql?: string;
   activeTabTitle?: string;
-  onSelectColumn?: (colName: string) => void;
+  onSelectColumn?: (colName: string, source?: 'sort' | 'cell') => void;
   onExportCsv?: () => void;
   isStale?: boolean;
-  onExportParquet?: () => void;
+  onExportParquet?: () => void | Promise<void>;
   onExportJson?: () => void;
   onCopyClipboard?: () => void;
   onViewPreviousResult?: () => void;
@@ -454,6 +480,8 @@ interface ResultSectionProps {
 
 export const ResultSection: React.FC<ResultSectionProps> = ({
   result,
+  errorSourceLine,
+  onLocateError,
   previousResult,
   loading,
   isStale = false,
@@ -483,7 +511,9 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
   // Listen to Escape key to exit fullscreen
   // Modals & Popovers
   const [showExportModal, setShowExportModal] = useState<boolean>(false);
-  const [exportFormat, setExportFormat] = useState<'parquet' | 'csv' | 'json' | 'arrow'>('parquet');
+  const [preferredFormat, setExportFormat] = useState<'parquet' | 'csv' | 'json'>('csv');
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState('');
 
   const [showFilterModal, setShowFilterModal] = useState<boolean>(false);
   const [showGroupModal, setShowGroupModal] = useState<boolean>(false);
@@ -502,57 +532,88 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
   const [showSortPanel, setShowSortPanel] = useState<boolean>(false);
   const [sortRules, setSortRules] = useState<SortRule[]>([]);
 
+  const sortTrigger = useRef<HTMLButtonElement>(null);
+  const sortPanel = useRef<HTMLDivElement>(null);
+  const sortPanelId = React.useId();
+  const sortFocus = useRef<number | null>(null);
+  React.useLayoutEffect(() => {
+    const panel = sortPanel.current;
+    if (!panel || sortFocus.current == null) return;
+    const items = panel.querySelectorAll<HTMLButtonElement>('[data-sort-direction]');
+    const item = items[Math.min(sortFocus.current, items.length - 1)] ?? panel.querySelector<HTMLButtonElement>('[data-close-sort]');
+    item?.focus();
+    sortFocus.current = null;
+  }, [sortRules]);
+  const closeSort = () => {
+    setShowSortPanel(false);
+    sortTrigger.current?.focus({ preventScroll: true });
+  };
+  React.useLayoutEffect(() => {
+    if (!showSortPanel) return;
+    const panel = sortPanel.current;
+    if (!panel) return;
+    panel.querySelector<HTMLButtonElement>('[data-close-sort]')?.focus({ preventScroll: true });
+    const dismiss = (event: Event) => {
+      const target = event.target as Node;
+      if (!panel.contains(target) && !sortTrigger.current?.contains(target)) setShowSortPanel(false);
+    };
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('focusin', dismiss);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('focusin', dismiss);
+    };
+  }, [showSortPanel]);
+
   // Keyboard shortcuts for MECE action buttons (must be after all state declarations)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Don't trigger shortcuts when typing in inputs
+      if (showSortPanel && (e.key === 'Escape' || ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 's'))) {
+        e.preventDefault();
+        closeSort();
+        return;
+      }
+      if (e.defaultPrevented || (e.target instanceof Element && e.target.closest('[role="dialog"]'))) return;
       const target = e.target as HTMLElement;
       if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable) {
         return;
       }
 
-      // Escape: close fullscreen or sort panel
-      if (e.key === 'Escape') {
-        if (isFullscreen) {
-          setIsFullscreen(false);
-          return;
-        }
-        if (showSortPanel) {
-          setShowSortPanel(false);
-          return;
-        }
+      if (e.key === 'Escape' && isFullscreen) {
+        setIsFullscreen(false);
+        return;
       }
 
       // Ctrl/Cmd + Shift + F: Open Filter Modal
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'F') {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setShowFilterModal(true);
         return;
       }
 
       // Ctrl/Cmd + Shift + S: Toggle Sort Panel
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'S') {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 's') {
         e.preventDefault();
         setShowSortPanel(prev => !prev);
         return;
       }
 
       // Ctrl/Cmd + Shift + G: Open Group Modal
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'G') {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'g') {
         e.preventDefault();
         setShowGroupModal(true);
         return;
       }
 
       // Ctrl/Cmd + Shift + P: Switch to Pivot tab
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'P') {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
         setActiveSubTab('pivot');
         return;
       }
 
       // Ctrl/Cmd + Shift + C: Switch to Chart tab
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'C') {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'c') {
         e.preventDefault();
         setActiveSubTab('chart');
         return;
@@ -588,8 +649,18 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
     }
     return s;
   };
-  const [expandedExplainRow, setExpandedExplainRow] = useState<boolean>(false);
-  const [expandedCells, setExpandedCells] = useState<Record<string, boolean>>({});
+  const [expandedCells, setExpandedCells] = useState<Map<object, Set<string>>>(() => new Map());
+  const toggleCell = (row: object, column: string) => {
+    setExpandedCells(previous => {
+      const next = new Map(previous);
+      const open = new Set(next.get(row));
+      if (open.has(column)) open.delete(column);
+      else open.add(column);
+      if (open.size) next.set(row, open);
+      else next.delete(row);
+      return next;
+    });
+  };
 
   // Dynamic Chart state
   const [chartType, setChartType] = useState<ChartKind>(() => {
@@ -669,24 +740,41 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
 
   // Cell Context Menu
   const [cellMenu, setCellMenu] = useState<{
-    visible: boolean;
+    trigger: HTMLTableCellElement;
     x: number;
     y: number;
     column: string;
-    value: any;
+    value: unknown;
+    text: string;
   } | null>(null);
 
   const cellMenuRef = useRef<HTMLDivElement>(null);
+  const closeCellMenu = () => {
+    cellMenu?.trigger.focus({ preventScroll: true });
+    setCellMenu(null);
+  };
 
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (cellMenuRef.current && !cellMenuRef.current.contains(e.target as Node)) {
-        setCellMenu(null);
-      }
+  React.useLayoutEffect(() => {
+    const menu = cellMenuRef.current;
+    if (!cellMenu || !menu) return;
+    const position = () => {
+      menu.style.left = Math.max(8, Math.min(cellMenu.x, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+      menu.style.top = Math.max(8, Math.min(cellMenu.y, window.innerHeight - menu.offsetHeight - 8)) + 'px';
     };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+    position();
+    menu.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true });
+    const dismiss = (event: Event) => {
+      if (!menu.contains(event.target as Node)) setCellMenu(null);
+    };
+    window.addEventListener('resize', position);
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('focusin', dismiss);
+    return () => {
+      window.removeEventListener('resize', position);
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('focusin', dismiss);
+    };
+  }, [cellMenu]);
 
   const activeDataset = result || previousResult;
 
@@ -707,24 +795,17 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
     return [];
   }, [activeDataset, rawRows]);
 
-  useEffect(() => {
-    if (!showGroupModal || columns.length === 0) return;
-    setGroupByCols(prev => {
-      const valid = prev.filter(col => columns.includes(col));
-      if (valid.length > 0) return valid;
-      return columns.slice(0, Math.min(2, columns.length));
-    });
-    setAggMetrics(prev => {
-      const fallback = columns[columns.length - 1] || columns[0];
-      if (prev.length === 0) {
-        return [{ column: fallback, aggregator: 'SUM', alias: `${fallback}_sum` }];
-      }
-      return prev.map(metric => ({
-        ...metric,
-        column: columns.includes(metric.column) ? metric.column : fallback,
-      }));
-    });
-  }, [showGroupModal, columns]);
+  const grouping = useMemo(() => groupDefaults(
+    { rows: rawRows, columnTypes: activeDataset?.columnTypes, columnTypeMap: activeDataset?.columnTypeMap }, columns
+  ), [columns, rawRows, activeDataset?.columnTypes, activeDataset?.columnTypeMap]);
+
+  // Do not paint metrics from the previous query on keyboard reopen.
+  React.useLayoutEffect(() => {
+    if (!showGroupModal) return;
+    const { group, column, numeric } = grouping;
+    setGroupByCols(group ? [group] : []);
+    setAggMetrics(column ? [{ column, aggregator: numeric.has(column) && column !== group ? 'SUM' : 'COUNT' }] : []);
+  }, [showGroupModal, grouping]);
 
   // User-resized custom column widths map
   const [customColWidths, setCustomColWidths] = useState<Record<string, number>>({});
@@ -733,7 +814,7 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
 
   // Content-aware optimal widths computation based on column header length, data types, and sampled rows
   const autoColWidths = useMemo(() => {
-    const widths: Record<string, number> = {};
+    const widths: Record<string, number> = Object.create(null);
     if (!columns || columns.length === 0) return widths;
 
     const sampleRows = rawRows.slice(0, 50);
@@ -760,7 +841,7 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
           maxContentNeed = Math.max(maxContentNeed, 172);
           continue;
         }
-        const strVal = String(val);
+        const strVal = isTemporal ? resultText(val, type) : String(val);
         const firstLine = strVal.split('\n')[0] || '';
         const lineNeed = Math.round(visualCharWidth(firstLine.slice(0, 48)) * 7.6) + 24;
         maxContentNeed = Math.max(maxContentNeed, lineNeed);
@@ -798,60 +879,58 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
     return widths;
   }, [columns, rawRows, result]);
 
-  // Resolved column widths combining user override and content auto-sizing
+  const resultViewport = useRef<HTMLDivElement>(null);
+  const [availableWidth, setAvailableWidth] = useState(0);
+  React.useLayoutEffect(() => {
+    const viewport = resultViewport.current;
+    if (!viewport || tableLayoutMode !== 'fill') return;
+    const measure = () => setAvailableWidth(viewport.clientWidth);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [tableLayoutMode, activeSubTab]);
+
+  // Keep the row gutter and preceding boundaries stationary during a drag.
+  // Automatic columns to the right absorb any remaining fill space.
   const resolvedColWidths = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const col of columns) {
-      map[col] = customColWidths[col] ?? autoColWidths[col] ?? 120;
+    const map: Record<string, number> = Object.create(null);
+    const naturalWidth = columns.reduce((sum, col) => sum + autoColWidths[col], 48);
+    const spare = tableLayoutMode === 'fill' ? Math.max(0, availableWidth - naturalWidth) : 0;
+    let remaining = spare;
+    for (const [index, col] of columns.entries()) {
+      const automatic = autoColWidths[col];
+      if (Object.hasOwn(customColWidths, col)) {
+        map[col] = customColWidths[col];
+      } else {
+        const share = Math.floor(spare * (index + 1) / columns.length) - Math.floor(spare * index / columns.length);
+        map[col] = automatic + Math.min(share, Math.max(0, remaining));
+      }
+      remaining -= map[col] - automatic;
+    }
+    if (tableLayoutMode === 'fill' && columns.length) {
+      const last = columns[columns.length - 1];
+      const total = columns.reduce((sum, col) => sum + map[col], 48);
+      map[last] += Math.max(0, availableWidth - total);
     }
     return map;
-  }, [columns, customColWidths, autoColWidths]);
+  }, [columns, customColWidths, autoColWidths, availableWidth, tableLayoutMode]);
 
-  const autoTablePixelWidth = useMemo(
-    () => 48 + columns.reduce((sum, col) => sum + (resolvedColWidths[col] || 120), 0),
+  const tablePixelWidth = useMemo(
+    () => 48 + columns.reduce((sum, col) => sum + resolvedColWidths[col], 0),
     [columns, resolvedColWidths]
   );
 
-  // Resizing mouse handler
-  const resizingRef = useRef<{
-    col: string;
-    startX: number;
-    startWidth: number;
-  } | null>(null);
-
-  const handleResizeStart = (e: React.MouseEvent, col: string) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const currentW = resolvedColWidths[col] || 120;
-    resizingRef.current = {
-      col,
-      startX: e.clientX,
-      startWidth: currentW,
-    };
-
-    const handleMouseMove = (moveEvt: MouseEvent) => {
-      if (!resizingRef.current) return;
-      const deltaX = moveEvt.clientX - resizingRef.current.startX;
-      const newWidth = Math.max(60, Math.min(800, resizingRef.current.startWidth + deltaX));
-      setCustomColWidths(prev => ({
-        ...prev,
-        [resizingRef.current!.col]: newWidth,
-      }));
-    };
-
-    const handleMouseUp = () => {
-      resizingRef.current = null;
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-    };
-
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
+  const resizingRef = useRef<{ pointer: number; startX: number; width: number } | null>(null);
+  const minColumnWidth = (column: string) => tableLayoutMode === 'fill' && column === columns[columns.length - 1]
+    ? Math.max(60, resolvedColWidths[column] + availableWidth - tablePixelWidth) : 60;
+  const maxColumnWidth = (column: string) => Math.max(800, availableWidth, autoColWidths[column]);
+  const resizeColumn = (column: string, width: number) => {
+    const next = Math.max(minColumnWidth(column), Math.min(maxColumnWidth(column), Math.round(width)));
+    setCustomColWidths(prev => ({ ...prev, [column]: next }));
   };
-
-  const handleResetColWidth = (e: React.MouseEvent, col: string) => {
-    e.preventDefault();
-    e.stopPropagation();
+  const resetColumn = (col: string) => {
     setCustomColWidths(prev => {
       const next = { ...prev };
       delete next[col];
@@ -927,37 +1006,43 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
     return physical || fallbackParts.join('\n');
   };
 
+  const planResult = Boolean(result?.isExplain || (
+    result?.columns.includes('explain_key') && result.columns.includes('explain_value') &&
+    result.rows.some(row => /^(physical|logical|analyzed)_plan$|^logical_opt$/i.test(String(row.explain_key)))
+  ));
+
   // Auto-switch to explain subtab if query result is an EXPLAIN statement.
   // Seed UI immediately from physical_plan rows; do NOT mark cache hit — live fetch must still run.
   useEffect(() => {
     if (result) {
-      const hasExplainCols = result.columns?.some(c => c.toLowerCase().includes('explain_'));
-      if (result.isExplain || hasExplainCols) {
+      if (planResult) {
         setActiveSubTab('explain');
         const textFromRows = extractPlanTextFromResult(result.rows);
         if (textFromRows && textFromRows.trim()) {
-          setLiveExplainPlan(textFromRows);
-          setExplainAnalyzeMode(false);
-          setExplainPlanMs(typeof result.executionTime === 'number' ? result.executionTime : null);
-          setPlanFetchedAt(Date.now());
-          // Tentative source for UI only — clear meta so live fetch always re-queries DuckDB
-          const tentative =
+          const analyzed = result.rows.some(row => String(row.explain_key ?? '').toLowerCase() === 'analyzed_plan');
+          const source =
+            normalizeSqlForExplain(result.executedSql) ||
             normalizeSqlForExplain((result as { sql?: string }).sql) ||
             normalizeSqlForExplain(activeTabSql);
-          if (tentative) setPlanSourceSql(tentative);
-          planMetaRef.current = { sql: '', analyze: false };
+          setLiveExplainPlan(textFromRows);
+          setLiveExplainJson(null);
+          setExplainAnalyzeMode(analyzed);
+          setExplainPlanMs(typeof result.executionTime === 'number' ? result.executionTime : null);
+          setPlanFetchedAt(Date.now());
+          if (source) setPlanSourceSql(source);
+          planMetaRef.current = { sql: analyzed ? source : '', analyze: analyzed };
         }
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- seed only when result identity changes
-  }, [result?.resultId, result?.isExplain, result?.columns]);
+  }, [result?.resultId, planResult, result?.columns]);
 
-  // Always fetch a LIVE plan for the current editor SQL while the explain tab is open.
-  // Previous bug: once result.isExplain was true, we never re-queried DuckDB → frozen/dead plan.
+  // A scoped Explain result continues to refer to the SQL actually submitted.
+  const explainSqlSource = result?.isExplain ? result.executedSql ?? activeTabSql : activeTabSql;
   useEffect(() => {
     if (activeSubTab !== 'explain') return;
 
-    const sql = normalizeSqlForExplain(activeTabSql);
+    const sql = normalizeSqlForExplain(explainSqlSource);
     if (!sql) {
       // No editor SQL: keep any seeded EXPLAIN result; do not wipe it to empty.
       setLoadingExplain(false);
@@ -1015,7 +1100,7 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [activeSubTab, activeTabSql, explainAnalyzeMode]);
+  }, [activeSubTab, explainSqlSource, explainAnalyzeMode]);
 
   const handleChartTypeChange = (next: ChartKind) => {
     setChartType(next);
@@ -1069,121 +1154,70 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
     : (activeDataset ? 0 : 520);
 
   // Sorting & quick search in Results
-  const [sortColumn, setSortColumn] = useState<string | null>(null);
-  const [sortDirection, setSortDirection] = useState<'asc' | 'desc' | null>(null);
-  const [tableSearch, setTableSearch] = useState<string>('');
+  const [tableSearch, setTableSearch] = useState('');
+  const searchInput = useRef<HTMLInputElement>(null);
+  const changeSearch = (text: string) => {
+    setTableSearch(text);
+    setCurrentPage(1);
+  };
+  const clearSearch = () => {
+    changeSearch('');
+    searchInput.current?.focus();
+  };
+  // A new result must initially show DuckDB's rows in their original order.
+  React.useLayoutEffect(() => {
+    setTableSearch('');
+    setExpandedCells(open => open.size ? new Map() : open);
+    setCustomColWidths(prev => Object.keys(prev).length ? {} : prev);
+    setCurrentPage(1);
+    setSortRules(rules => rules.length ? [] : rules);
+  }, [activeDataset?.resultId]);
 
-  // Effective sort rules state (combines header click sort and panel sort rules)
-  const [effectiveSortRules, setEffectiveSortRules] = useState<SortRule[]>([]);
-
-  // Sync sort rules with table header clicks
   useEffect(() => {
-    if (sortColumn) {
-      setEffectiveSortRules([{ column: sortColumn, direction: sortDirection || 'asc', priority: 0 }]);
-    } else {
-      setEffectiveSortRules(sortRules);
-    }
-  }, [sortColumn, sortDirection, sortRules]);
+    setSortRules(rules => rules.some(rule => !columns.includes(rule.column))
+      ? rules.filter(rule => columns.includes(rule.column)) : rules);
+  }, [columns]);
 
   const filteredRows = useMemo(() => {
-    let list = [...rawRows];
+    let list = rawRows;
 
-    // Apply enhanced filter rules
-    if (filterRules.length > 0) {
-      const activeRules = filterRules.filter(r => {
-        if (r.operator === 'is_null' || r.operator === 'is_not_null') return true;
-        return r.value.trim() !== '' || r.column !== '';
-      });
-
-      if (activeRules.length > 0) {
-        list = list.filter(row => {
-          return activeRules.reduce((acc, rule, idx) => {
-            const cell = row[rule.column];
-            let matches = false;
-
-            switch (rule.operator) {
-              case '=':
-                matches = String(cell) === rule.value;
-                break;
-              case '!=':
-                matches = String(cell) !== rule.value;
-                break;
-              case '>':
-                matches = Number(cell) > Number(rule.value);
-                break;
-              case '>=':
-                matches = Number(cell) >= Number(rule.value);
-                break;
-              case '<':
-                matches = Number(cell) < Number(rule.value);
-                break;
-              case '<=':
-                matches = Number(cell) <= Number(rule.value);
-                break;
-              case 'contains':
-                matches = String(cell).toLowerCase().includes(rule.value.toLowerCase());
-                break;
-              case 'starts_with':
-                matches = String(cell).toLowerCase().startsWith(rule.value.toLowerCase());
-                break;
-              case 'ends_with':
-                matches = String(cell).toLowerCase().endsWith(rule.value.toLowerCase());
-                break;
-              case 'is_null':
-                matches = cell === null || cell === undefined;
-                break;
-              case 'is_not_null':
-                matches = cell !== null && cell !== undefined;
-                break;
-              case 'in':
-                const inValues = rule.value.split(',').map(v => v.trim());
-                matches = inValues.includes(String(cell));
-                break;
-              case 'between':
-                const num = Number(cell);
-                matches = num >= Number(rule.value) && num <= Number(rule.value2 || rule.value);
-                break;
-              default:
-                matches = true;
-            }
-
-            if (idx === 0) return matches;
-            if (rule.conjunction === 'OR') return acc || matches;
-            return acc && matches;
-          }, true as boolean);
-        });
-      }
-    }
-
+    // The dialog edits a new SQL query. Only DuckDB evaluates those predicates.
     // Apply quick search filter
     if (tableSearch.trim()) {
       const q = tableSearch.toLowerCase().trim();
-      list = list.filter(r => Object.values(r).some(v => String(v).toLowerCase().includes(q)));
+      const fields = columns.map((key, index) => {
+        const type = activeDataset?.columnTypeMap?.[key] || activeDataset?.columnTypes?.[index] || '';
+        return { key, type, temporal: /^(DATE|TIME)/i.test(type) };
+      });
+      list = list.filter(row => fields.some(({ key, type, temporal }) => {
+        const value = row[key];
+        const text = temporal ? resultText(value, type) : nestedText(value) ?? String(value);
+        return text.toLowerCase().includes(q);
+      }));
     }
 
     // Apply sort rules (from header clicks or sort panel)
-    const activeSorts = effectiveSortRules.length > 0 ? effectiveSortRules : sortRules;
-    if (activeSorts.length > 0) {
+    if (sortRules.length) {
+      const rules = sortRules.map(({ column, direction }) => ({
+        column, sign: direction === 'asc' ? 1 : -1,
+        type: activeDataset?.columnTypeMap?.[column] || activeDataset?.columnTypes?.[columns.indexOf(column)] || '',
+      }));
+      if (list === rawRows) list = [...rawRows];
       list.sort((a, b) => {
-        for (const sort of activeSorts) {
-          const valA = a[sort.column];
-          const valB = b[sort.column];
-          if (valA === valB) continue;
-          if (valA === null || valA === undefined) return 1;
-          if (valB === null || valB === undefined) return -1;
-          if (typeof valA === 'number' && typeof valB === 'number') {
-            return sort.direction === 'asc' ? valA - valB : valB - valA;
-          }
-          const cmp = String(valA).localeCompare(String(valB));
-          if (sort.direction === 'desc') return -cmp;
-          return cmp;
+        for (const { column, sign, type } of rules) {
+          const left = a[column], right = b[column];
+          if (left === right || (left == null && right == null)) continue;
+          if (left == null) return 1;
+          if (right == null) return -1;
+          const order = compareResultValues(left, right, type);
+          if (order) return order * sign;
         }
         return 0;
       });
     }
 
     return list;
-  }, [rawRows, filterRules, tableSearch, effectiveSortRules, sortRules]);
+  }, [rawRows, tableSearch, sortRules, columns, activeDataset]);
 
   const effectivePivotRow = pivotRowCol || '汇总范围';
   const effectivePivotCol = pivotColCol || '';
@@ -1204,7 +1238,7 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
   }, [pivotValCol, result, filteredRows]);
 
   const preparedPivotRows = useMemo(() => {
-    if (!filteredRows.length) return [];
+    if (activeSubTab !== 'pivot' || !filteredRows.length) return [];
     if (pivotRowCol && pivotValCol) return filteredRows;
     return filteredRows.map(r => {
       const copy: Record<string, unknown> = { ...r };
@@ -1212,7 +1246,7 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
       if (!pivotValCol) copy[effectivePivotVal] = 1;
       return copy;
     });
-  }, [filteredRows, pivotRowCol, pivotValCol, effectivePivotRow, effectivePivotVal]);
+  }, [activeSubTab, filteredRows, pivotRowCol, pivotValCol, effectivePivotRow, effectivePivotVal]);
 
   const formatPivotNumber = (value: number | string | null) => {
     if (pivotShowAs !== 'raw') {
@@ -1467,11 +1501,14 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
     colors: chartColorMode === 'mono' ? ['#66d9ef'] : undefined,
     format: chartValueMode === 'percent' ? { unit: '%', percent: true } : undefined,
   };
-  const resultChartSpec = widgetRowsToChartSpec(filteredRows, resultChartConfig);
+
 
   const totalFilteredCount = filteredRows.length;
   const totalPages = Math.max(1, Math.ceil(totalFilteredCount / pageSize));
   const validCurrentPage = Math.min(Math.max(1, currentPage), totalPages);
+  useEffect(() => {
+    if (resultViewport.current) resultViewport.current.scrollTop = 0;
+  }, [validCurrentPage, pageSize, rawRows, tableSearch, sortRules]);
   const startIndex = (validCurrentPage - 1) * pageSize;
   const endIndex = Math.min(startIndex + pageSize, totalFilteredCount);
 
@@ -1596,207 +1633,137 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
     }
   };
 
-  const handleHeaderClick = (col: string) => {
-    onSelectColumn?.(col);
-
-    // Toggle sort direction or clear sort
-    if (sortColumn === col) {
-      if (sortDirection === 'asc') {
-        setSortDirection('desc');
-        setEffectiveSortRules([{ column: col, direction: 'desc', priority: 0 }]);
-      } else if (sortDirection === 'desc') {
-        setSortColumn(null);
-        setSortDirection(null);
-        setEffectiveSortRules([]);
-        setSortRules([]);
-      }
-    } else {
-      setSortColumn(col);
-      setSortDirection('asc');
-      setEffectiveSortRules([{ column: col, direction: 'asc', priority: 0 }]);
+  const filterCount = filterRules.filter(rule => !filterIssue(rule)).length;
+  const updateSort = (rules: SortRule[]) => {
+    if (showSortPanel && rules.length !== sortRules.length) {
+      sortFocus.current = rules.length > sortRules.length ? rules.length - 1 :
+        sortRules.findIndex((rule, index) => rule.column !== rules[index]?.column);
     }
+    setSortRules(rules);
+    setCurrentPage(1);
   };
 
-  // Sort Rules Management
-  const handleAddSortRule = (column: string) => {
-    if (sortRules.some(r => r.column === column)) {
-      toastService.info(`「${column}」已在排序规则中`);
+  const handleHeaderClick = (column: string) => {
+    onSelectColumn?.(column, 'sort');
+    const current = sortRules.find(rule => rule.column === column);
+    if (!current) updateSort([{ column, direction: 'asc' }]);
+    else if (current.direction === 'asc') handleToggleSortDirection(column);
+    else handleRemoveSortRule(column);
+  };
+
+  const handleAddSortRule = (column: string) => updateSort([...sortRules, { column, direction: 'asc' }]);
+  const handleRemoveSortRule = (column: string) => updateSort(sortRules.filter(rule => rule.column !== column));
+  const handleToggleSortDirection = (column: string) => updateSort(sortRules.map(rule =>
+    rule.column === column ? { column, direction: rule.direction === 'asc' ? 'desc' : 'asc' } : rule
+  ));
+  const handleClearAllSortRules = () => updateSort([]);
+
+  const openCellMenu = (trigger: HTMLTableCellElement, column: string, value: unknown, pointer?: React.MouseEvent) => {
+    const bounds = trigger.getBoundingClientRect();
+    setCellMenu({
+      trigger, column, value,
+      x: pointer?.clientX ?? bounds.left,
+      y: pointer?.clientY ?? bounds.bottom,
+      text: trigger.title || (value === '' ? '' : String(value ?? 'NULL')),
+    });
+  };
+
+  const handleCellKey = (event: React.KeyboardEvent<HTMLTableCellElement>, column: string, value: unknown) => {
+    const cell = event.currentTarget;
+    if (event.target !== cell) return; // Expanded content and its controls own their keys.
+    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+      event.preventDefault();
+      openCellMenu(cell, column, value);
       return;
     }
-    setSortRules([...sortRules, { column, direction: 'asc', priority: sortRules.length }]);
-    setEffectiveSortRules([...sortRules, { column, direction: 'asc', priority: sortRules.length }]);
-    setSortColumn(null);
-    setSortDirection(null);
+    if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      onSelectColumn?.(column, 'cell');
+      return;
+    }
+    const row = cell.parentElement as HTMLTableRowElement;
+    const index = cell.cellIndex;
+    const targets: Record<string, Element | null | undefined> = {
+      ArrowUp: row.previousElementSibling?.children[index],
+      ArrowDown: row.nextElementSibling?.children[index],
+      ArrowLeft: index > 1 ? row.cells[index - 1] : null,
+      ArrowRight: row.cells[index + 1],
+      Home: row.cells[1],
+      End: row.cells[row.cells.length - 1],
+    };
+    if (!Object.hasOwn(targets, event.key)) return;
+    event.preventDefault();
+    const target = targets[event.key];
+    if (target instanceof HTMLTableCellElement) {
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
   };
 
-  const handleRemoveSortRule = (column: string) => {
-    const newRules = sortRules.filter(r => r.column !== column);
-    setSortRules(newRules);
-    setEffectiveSortRules(newRules);
-  };
+  const sourceSql = useMemo(() => {
+    if (loading || isStale || result?.error || result?.isExplain) return '';
+    return resultSource(result?.executedSql || activeTabSql || '');
+  }, [loading, isStale, result, activeTabSql]);
 
-  const handleToggleSortDirection = (column: string) => {
-    const newRules: SortRule[] = sortRules.map(r =>
-      r.column === column ? { ...r, direction: (r.direction === 'asc' ? 'desc' : 'asc') as 'asc' | 'desc' } : r
-    );
-    setSortRules(newRules);
-    setEffectiveSortRules(newRules);
-  };
-
-  const handleClearAllSortRules = () => {
-    setSortRules([]);
-    setEffectiveSortRules([]);
-    setSortColumn(null);
-    setSortDirection(null);
-  };
-
-  const handleCellContextMenu = (e: React.MouseEvent, column: string, value: any) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setCellMenu({
-      visible: true,
-      x: e.clientX,
-      y: e.clientY,
-      column,
-      value,
-    });
+  const applyResultSql = (sql: string, title: string) => {
+    if (!sourceSql || !onApplyAggregateToSql) {
+      toastService.warning('请先执行一条只读查询，再从结果生成 SQL');
+      return false;
+    }
+    onApplyAggregateToSql(sql, title, true);
+    return true;
   };
 
   const handleApplyCellFilter = (op: '=' | '!=') => {
     if (!cellMenu) return;
     const { column, value } = cellMenu;
     setCellMenu(null);
-
-    const filterVal = typeof value === 'number' ? value : `'${value}'`;
-    const filterClause = `${column} ${op} ${filterVal}`;
-
-    const baseSql = activeTabSql?.replace(/;\s*$/, '') || 'SELECT * FROM orders';
-    const newSql = `SELECT *\nFROM (\n    ${baseSql.replace(/\n/g, '\n    ')}\n)\nWHERE ${filterClause};`;
-
-    if (onApplyAggregateToSql) {
-      onApplyAggregateToSql(newSql, `筛选 ${column} ${op} ${value}`, true);
-    } else {
-      toastService.success(`已生成过滤 SQL: WHERE ${filterClause}`);
-    }
+    const type = result?.columnTypeMap?.[column] || result?.columnTypes?.[columns.indexOf(column)] || '';
+    const literal = value != null && /^(DATE|TIME)/i.test(type) ? resultText(value, type) : value;
+    const condition = resultPredicate(column, op, literal, type);
+    applyResultSql(`SELECT *\nFROM (\n${sourceSql}\n)\nWHERE ${condition};`, '筛选 ' + column);
   };
 
   const handleGroupFromCell = () => {
     if (!cellMenu) return;
-    const { column } = cellMenu;
+    const column = quoteIdent(cellMenu.column);
     setCellMenu(null);
+    applyResultSql(`SELECT ${column}, COUNT(*) AS count\nFROM (\n${sourceSql}\n)\nGROUP BY ${column};`, '按 ' + cellMenu.column + ' 分组');
+  };
 
-    const baseSql = activeTabSql?.replace(/;\s*$/, '') || 'SELECT * FROM orders';
-    const newSql = `SELECT\n    ${column},\n    COUNT(*) AS count\nFROM (\n    ${baseSql.replace(/\n/g, '\n    ')}\n)\nGROUP BY\n    ${column};`;
-
-    if (onApplyAggregateToSql) {
-      onApplyAggregateToSql(newSql, `按 ${column} 分组`, true);
-    } else {
-      toastService.success(`已生成按 ${column} 分组 SQL`);
+  const copyCellText = async (text: string, label: string) => {
+    if (cellMenu) closeCellMenu();
+    try {
+      await navigator.clipboard.writeText(text);
+      toastService.success('已复制' + label);
+    } catch {
+      toastService.error('复制失败，请检查剪贴板权限');
     }
   };
 
-  const handleGeneratedFilterSql = () => {
-    const baseSql = activeTabSql?.replace(/;\s*$/, '') || 'SELECT * FROM orders';
-    const activeRules = filterRules.filter(r => {
-      if (r.operator === 'is_null' || r.operator === 'is_not_null') return true;
-      return r.value.trim() !== '' && r.column !== '';
-    });
-
-    if (activeRules.length === 0) {
-      toastService.warning('请至少添加一个有效的筛选条件');
-      return;
-    }
-
-    const clauses = activeRules.map((r, idx) => {
-      let clause = '';
-      const col = r.column || 'column_name';
-
-      switch (r.operator) {
-        case '=':
-          clause = isNaN(Number(r.value)) ? `${col} = '${r.value}'` : `${col} = ${r.value}`;
-          break;
-        case '!=':
-          clause = isNaN(Number(r.value)) ? `${col} != '${r.value}'` : `${col} != ${r.value}`;
-          break;
-        case '>':
-        case '>=':
-        case '<':
-        case '<=':
-          clause = `${col} ${r.operator} ${r.value}`;
-          break;
-        case 'contains':
-          clause = `${col} ILIKE '%${r.value}%'`;
-          break;
-        case 'starts_with':
-          clause = `${col} ILIKE '${r.value}%'`;
-          break;
-        case 'ends_with':
-          clause = `${col} ILIKE '%${r.value}'`;
-          break;
-        case 'is_null':
-          clause = `${col} IS NULL`;
-          break;
-        case 'is_not_null':
-          clause = `${col} IS NOT NULL`;
-          break;
-        case 'in':
-          const inValues = r.value.split(',').map(v => {
-            const trimmed = v.trim();
-            return isNaN(Number(trimmed)) ? `'${trimmed}'` : trimmed;
-          }).join(', ');
-          clause = `${col} IN (${inValues})`;
-          break;
-        case 'between':
-          clause = `${col} BETWEEN ${r.value} AND ${r.value2 || r.value}`;
-          break;
-        default:
-          clause = `${col} = '${r.value}'`;
-      }
-
-      // Add conjunction for non-first rules
-      if (idx > 0) {
-        return { clause, conjunction: r.conjunction };
-      }
-      return { clause, conjunction: null };
-    });
-
-    // Build WHERE clause with proper AND/OR grouping
-    let whereStr = clauses.map((c, idx) => {
-      if (idx === 0) return c.clause;
-      if (c.conjunction === 'OR') return ` OR ${c.clause}`;
-      return ` AND ${c.clause}`;
-    }).join('');
-
-    const newSql = `SELECT *\nFROM (\n    ${baseSql.replace(/\n/g, '\n    ')}\n)\nWHERE ${whereStr};`;
-
+  const resetFilters = () => setFilterRules([{ id: crypto.randomUUID(), column: '', operator: '=', value: '', conjunction: 'AND' }]);
+  const closeFilters = () => {
     setShowFilterModal(false);
-    if (onApplyAggregateToSql) {
-      onApplyAggregateToSql(newSql, `筛选查询 (${activeRules.length} 个条件)`, true);
-    } else {
-      toastService.success('已应用筛选并生成新 SQL');
-    }
+    resetFilters();
+  };
+  const filterSql = filteredResultSql(sourceSql, filterRules);
+  const handleGeneratedFilterSql = () => {
+    if (filterSql && applyResultSql(filterSql, '筛选查询 (' + filterCount + ' 个条件)')) closeFilters();
   };
 
-  const groupSqlPreview = useMemo(() => {
-    const baseSql = activeTabSql?.replace(/;\s*$/, '') || 'SELECT * FROM orders';
-    const groupColsStr = groupByCols.length > 0 ? groupByCols.join(', ') : '/* 选择分组列 */';
-    const aggStrs = aggMetrics
-      .map(m => `${m.aggregator}(${m.column}) AS ${m.alias || 'total'}`)
-      .join(',\n    ');
-    return `SELECT\n    ${groupColsStr},\n    ${aggStrs}\nFROM (\n    ${baseSql.replace(/\n/g, '\n    ')}\n)\nGROUP BY\n    ${groupColsStr};`;
-  }, [activeTabSql, groupByCols, aggMetrics]);
+  const aliases = aggMetrics.map(metric => metric.alias?.trim() || `${metric.column}_${metric.aggregator.toLowerCase()}`);
+  const outputNames = [...groupByCols, ...aliases].map(name => name.toLowerCase());
+  const groupIssue = !sourceSql ? '请先运行单条只读查询，再生成分组 SQL'
+    : !groupByCols.length ? '请至少选择一个分组列'
+    : !aggMetrics.length ? '请添加聚合指标'
+    : new Set(outputNames).size !== outputNames.length ? '输出列名重复，请修改指标别名' : '';
+  const dimensions = groupByCols.map(quoteIdent).join(', ');
+  const groupSqlPreview = !showGroupModal || groupIssue ? '' : `SELECT\n    ${[dimensions, ...aggMetrics.map((metric, i) =>
+    aggregateExpression({ ...metric, alias: aliases[i] }))].join(',\n    ')}\nFROM (\n${sourceSql}\n)\nGROUP BY ${dimensions};`;
 
   const handleGeneratedGroupSql = () => {
-    if (groupByCols.length === 0) {
-      toastService.info('请至少选择一个分组列');
-      return;
-    }
-    setShowGroupModal(false);
-    if (onApplyAggregateToSql) {
-      onApplyAggregateToSql(groupSqlPreview, `分组分析`, true);
-    } else {
-      toastService.success('已应用分组聚合并生成新 SQL');
-    }
+    if (groupSqlPreview && applyResultSql(groupSqlPreview, '分组分析')) setShowGroupModal(false);
   };
 
   const handleCopyGroupSqlPreview = async () => {
@@ -1812,27 +1779,46 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
     }
   };
 
-  const exportHandler = exportFormat === 'csv' ? onExportCsv : exportFormat === 'json' ? onExportJson : exportFormat === 'parquet' ? onExportParquet : undefined;
-  const handleExecuteExport = () => {
-    if (!exportHandler || rawRows.length === 0) return;
+  const exporters = { csv: onExportCsv, json: onExportJson, parquet: isStale ? undefined : onExportParquet };
+  const exportFormat = exporters[preferredFormat] ? preferredFormat : exporters.csv ? 'csv' : exporters.json ? 'json' : 'parquet';
+  const exportHandler = exporters[exportFormat];
+  const closeExport = () => {
+    if (exporting) return;
     setShowExportModal(false);
-    exportHandler();
+    setExportError('');
+    setExportFormat('csv');
+  };
+  const handleExecuteExport = async () => {
+    if (exporting || loading || !exportHandler || !rawRows.length) return;
+    setExportError('');
+    try {
+      const pending: unknown = exportHandler();
+      if (pending instanceof Promise) {
+        setExporting(true);
+        await pending;
+      }
+      closeExport();
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setExporting(false);
+    }
   };
 
   return (
-    <div className={`flex h-full w-full min-h-0 flex-col overflow-auto bg-monokai-bg select-none text-monokai-fg font-sans ${isFullscreen ? 'fixed inset-0 z-50 bg-monokai-bg shadow-2xl p-2' : ''}`}>
+    <div data-sql-results="" className={`flex flex-1 w-full min-h-0 flex-col overflow-auto bg-monokai-bg select-none text-monokai-fg font-sans ${isFullscreen ? 'fixed inset-0 z-50 bg-monokai-bg shadow-2xl p-2' : ''}`}>
       {/* 1. Unified Result Header (h-11: 44px) - Clean Segmented Pill & Focused Actions */}
-      <div className="flex min-h-11 flex-wrap py-1 whitespace-nowrap shrink-0 items-center justify-between border-b border-monokai-border bg-gradient-to-b from-monokai-surface/95 via-monokai-surface/85 to-monokai-surface/70 px-3 gap-3 text-xs select-none relative z-10 font-sans">
+      <div className="wb-result-header flex min-h-11 flex-wrap py-1 whitespace-nowrap shrink-0 items-center justify-between border-b border-monokai-border bg-gradient-to-b from-monokai-surface/95 via-monokai-surface/85 to-monokai-surface/70 px-3 gap-x-3 gap-y-1 max-sm:gap-y-0.5 max-sm:py-0.5 text-xs select-none relative z-10 font-sans">
         {/* Top hairline for crisp top edge with refined gradient */}
         <span className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-monokai-cyan/20 to-transparent" />
 
         {/* Left: View Mode Subtabs (Clean Segmented Pill) */}
-        <div className="flex flex-wrap items-center gap-2.5 min-w-0 max-w-full">
+        <div className="wb-result-views flex flex-wrap items-center gap-2.5 max-sm:gap-y-1 min-w-0 max-w-full">
           <SegmentedTabs<'data' | 'chart' | 'pivot' | 'explain'>
             aria-label="查询结果视图切换"
             value={activeSubTab}
             items={[
-              { value: 'data', label: '数据', icon: TableIcon, badge: rawRows.length > 0 ? rawRows.length : undefined },
+              { value: 'data', label: '数据', icon: TableIcon, badge: result && !result.error && !loading ? rawRows.length : undefined },
               { value: 'chart', label: '图表', icon: BarChart2 },
               { value: 'pivot', label: '透视', icon: TableProperties },
               { value: 'explain', label: '执行计划', icon: Activity },
@@ -1847,21 +1833,31 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
             <div className="hidden md:block h-5 w-px bg-gradient-to-b from-transparent via-monokai-border to-transparent" />
           )}
 
-          {/* Center: Table Quick Search Input (when activeSubTab is 'data') */}
-          {activeSubTab === 'data' && (
-            <div className="relative hidden md:flex items-center w-56">
+          {/* Charts and pivots also consume filteredRows. Keep an active filter visible. */}
+          {(activeSubTab === 'data' || (tableSearch && activeSubTab !== 'explain')) && (
+            <div className="wb-result-search relative hidden md:flex items-center w-56">
               <Search className="w-3.5 h-3.5 absolute left-2.5 text-monokai-comment/70 pointer-events-none z-10" />
               <input
                 type="text"
                 value={tableSearch}
-                onChange={e => setTableSearch(e.target.value)}
+                ref={searchInput}
+                onChange={e => changeSearch(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Escape' && tableSearch) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    clearSearch();
+                  }
+                }}
                 placeholder="过滤当前结果..."
+                aria-label="过滤当前结果"
                 className="w-full bg-monokai-bg/70 border border-monokai-border/80 rounded-md pl-7 pr-7 py-1 text-xs text-monokai-fg placeholder:text-monokai-comment/65 focus:outline-none focus:border-monokai-cyan/60 focus:bg-monokai-bg focus:ring-1 focus:ring-monokai-cyan/25 font-mono transition-all duration-150"
               />
               {tableSearch && (
                 <button
-                  onClick={() => setTableSearch('')}
-                  className="absolute right-1.5 p-0.5 text-monokai-comment/70 hover:text-monokai-pink cursor-pointer transition-colors"
+                  onClick={clearSearch}
+                  aria-label="清空结果搜索"
+                  className="absolute right-0.5 size-6 grid place-items-center text-monokai-comment/70 hover:text-monokai-pink cursor-pointer transition-colors"
                   title="清空搜索"
                 >
                   <X className="w-3 h-3" />
@@ -1872,7 +1868,7 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
         </div>
 
         {/* Right: Focused Data Actions + Status & Metrics */}
-        <div className="flex flex-wrap items-center gap-2.5 min-w-0 max-w-full">
+        <div className="wb-result-actions flex flex-wrap items-center gap-2.5 max-sm:gap-y-1 min-w-0 max-w-full">
           {/* MECE Action Pills — transform / aggregate / export (views live in SegmentedTabs) */}
           <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-gradient-to-b from-monokai-bg/75 to-monokai-bg/45 border border-monokai-border/75 shadow-[inset_0_1px_0_rgba(255,255,255,0.04),inset_0_-1px_0_rgba(0,0,0,0.18),0_1px_2px_-1px_rgba(0,0,0,0.2)]">
             
@@ -1880,7 +1876,7 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
             <button
               onClick={() => setShowFilterModal(true)}
               className={`group flex items-center gap-1.5 h-7 px-2.5 rounded-md transition-all duration-200 cursor-pointer text-meta font-semibold tracking-tight ${
-                filterRules.some(r => r.column && (r.operator === 'is_null' || r.operator === 'is_not_null' || r.value.trim() !== ''))
+                filterCount > 0
                   ? 'bg-gradient-to-b from-monokai-yellow/22 to-monokai-yellow/10 text-monokai-yellow border border-monokai-yellow/45 shadow-[inset_0_0_0_1px_rgba(230,219,116,0.12)]'
                   : 'text-monokai-comment/85 hover:bg-gradient-to-b hover:from-monokai-elevated/80 hover:to-monokai-elevated/50 hover:text-monokai-yellow border border-transparent hover:border-monokai-yellow/35 hover:shadow-[0_0_0_1px_rgba(230,219,116,0.10)]'
               }`}
@@ -1888,18 +1884,22 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
             >
               <Filter className="w-3 h-3 transition-transform group-hover:scale-110" />
               <span>筛选</span>
-              {filterRules.filter(r => r.column && (r.operator === 'is_null' || r.operator === 'is_not_null' || r.value.trim() !== '')).length > 0 && (
-                <span className="ml-0.5 inline-flex items-center justify-center min-w-3.5 h-3.5 px-1 rounded-full bg-monokai-yellow/35 text-3xs font-bold text-monokai-bg tabular-nums">
-                  {filterRules.filter(r => r.column && (r.operator === 'is_null' || r.operator === 'is_not_null' || r.value.trim() !== '')).length}
+              {filterCount > 0 && (
+                <span className="ml-0.5 inline-flex items-center justify-center min-w-4 h-4 px-1 rounded-full bg-monokai-yellow text-2xs font-semibold text-monokai-bg tabular-nums">
+                  {filterCount}
                 </span>
               )}
             </button>
 
             {/* Sort Panel Toggle — 排序管理 */}
             <button
+              ref={sortTrigger}
+              aria-haspopup="dialog"
+              aria-controls={showSortPanel ? sortPanelId : undefined}
+              aria-expanded={showSortPanel}
               onClick={() => setShowSortPanel(!showSortPanel)}
               className={`group flex items-center gap-1.5 h-7 px-2.5 rounded-md transition-all duration-200 cursor-pointer text-meta font-semibold tracking-tight ${
-                showSortPanel || sortRules.length > 0 || sortColumn
+                showSortPanel || sortRules.length > 0
                   ? 'bg-gradient-to-b from-monokai-cyan/22 to-monokai-cyan/10 text-monokai-cyan border border-monokai-cyan/45 shadow-[inset_0_0_0_1px_rgba(102,217,239,0.12)]'
                   : 'text-monokai-comment/85 hover:bg-gradient-to-b hover:from-monokai-elevated/80 hover:to-monokai-elevated/50 hover:text-monokai-cyan border border-transparent hover:border-monokai-cyan/35 hover:shadow-[0_0_0_1px_rgba(102,217,239,0.10)]'
               }`}
@@ -1907,9 +1907,9 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
             >
               <ArrowUpDown className="w-3 h-3 transition-transform group-hover:scale-110" />
               <span>排序</span>
-              {(sortRules.length > 0 || sortColumn) && (
-                <span className="ml-0.5 inline-flex items-center justify-center min-w-3.5 h-3.5 px-1 rounded-full bg-monokai-cyan/35 text-3xs font-bold text-monokai-bg tabular-nums">
-                  {sortRules.length || (sortColumn ? 1 : 0)}
+              {sortRules.length > 0 && (
+                <span className="ml-0.5 inline-flex items-center justify-center min-w-4 h-4 px-1 rounded-full bg-monokai-cyan text-2xs font-semibold text-monokai-bg tabular-nums">
+                  {sortRules.length}
                 </span>
               )}
             </button>
@@ -1918,28 +1918,8 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
 
             {/* Group + Aggregate Button — 分组聚合 */}
             <button
-              onClick={() => {
-                const preferGroup =
-                  columns.find(c => /region|category|status|type|name|date/i.test(c)) || columns[0];
-                if (groupByCols.length === 0 && columns.length > 0) {
-                  setGroupByCols([preferGroup]);
-                }
-                if (aggMetrics.length === 0 && columns.length > 0) {
-                  const preferMetric =
-                    columns.find(c => /amount|price|total|qty|quantity|sum|val|cost|revenue/i.test(c)) ||
-                    columns.find(c => c !== preferGroup) ||
-                    columns[0];
-                  const useSum = /amount|price|total|qty|quantity|sum|val|cost|revenue/i.test(preferMetric);
-                  setAggMetrics([
-                    {
-                      column: preferMetric,
-                      aggregator: useSum ? 'SUM' : 'COUNT',
-                      alias: useSum ? `total_${preferMetric}` : `cnt_${preferMetric}`,
-                    },
-                  ]);
-                }
-                setShowGroupModal(true);
-              }}
+              onClick={() => setShowGroupModal(true)}
+              aria-haspopup="dialog"
               className={`group flex items-center gap-1.5 h-7 px-2.5 rounded-md transition-all duration-200 cursor-pointer text-meta font-semibold tracking-tight ${
                 showGroupModal
                   ? 'bg-gradient-to-b from-monokai-green/22 to-monokai-green/10 text-monokai-green border border-monokai-green/45 shadow-[inset_0_0_0_1px_rgba(166,226,46,0.12)]'
@@ -1957,11 +1937,10 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
             <button
               onClick={() => setShowExportModal(true)}
               className="group flex items-center gap-1.5 h-7 px-2.5 rounded-md text-monokai-comment/85 hover:bg-gradient-to-b hover:from-monokai-elevated/80 hover:to-monokai-elevated/50 hover:text-monokai-orange border border-transparent hover:border-monokai-orange/35 hover:shadow-[0_0_0_1px_rgba(253,151,31,0.10)] transition-all duration-200 cursor-pointer text-meta font-semibold tracking-tight"
-              title="导出 — 下载为 Parquet/CSV/JSON/Arrow 格式 (Ctrl+Shift+E)"
+              aria-haspopup="dialog" title="导出查询结果 (Ctrl+Shift+E)"
             >
               <Download className="w-3 h-3 transition-transform group-hover:scale-110" />
               <span>导出</span>
-              <ChevronDown className="w-2.5 h-2.5 opacity-60 group-hover:opacity-100 group-hover:rotate-180 transition-all duration-200" />
             </button>
           </div>
 
@@ -1979,7 +1958,7 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
           ) : activeDataset ? (
             <div className="hidden sm:flex items-center gap-1.5 pl-2.5 border-l border-monokai-border/70 text-xs font-mono">
               {result?.error ? (
-                <span className="group flex items-center gap-1.5 text-monokai-pink font-semibold px-2.5 py-1 rounded-md bg-gradient-to-b from-monokai-pink/15 to-monokai-pink/8 border border-monokai-pink/40 hover:from-monokai-pink/22 hover:to-monokai-pink/12 transition-all duration-200 shadow-[inset_0_0_0_1px_rgba(249,38,114,0.08),0_1px_2px_-1px_rgba(249,38,114,0.18)]">
+                <span className="group flex items-center gap-1.5 text-[color:var(--wb-error-text,var(--monokai-pink))] font-semibold px-2.5 py-1 rounded-md bg-gradient-to-b from-monokai-pink/15 to-monokai-pink/8 border border-monokai-pink/40 hover:from-monokai-pink/22 hover:to-monokai-pink/12 transition-all duration-200 shadow-[inset_0_0_0_1px_rgba(249,38,114,0.08),0_1px_2px_-1px_rgba(249,38,114,0.18)]">
                   <span className="relative flex items-center justify-center" aria-hidden="true">
                     <AlertCircle className="w-3 h-3" />
                     <span className="absolute inset-0 blur-[3px] bg-monokai-pink/55 animate-pulse rounded-full" />
@@ -1999,17 +1978,13 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
               ) : (
                 <span
                   data-testid="execution-status-badge"
-                  className="group flex items-center gap-1.5 text-monokai-green font-semibold px-2.5 py-1 rounded-md bg-gradient-to-b from-monokai-green/18 via-monokai-green/14 to-monokai-green/8 border border-monokai-green/45 hover:from-monokai-green/25 hover:via-monokai-green/18 hover:to-monokai-green/12 transition-all duration-200 shadow-[inset_0_0_0_1px_rgba(166,226,46,0.08),0_1px_3px_-1px_rgba(166,226,46,0.22)] backdrop-blur-xs"
+                  className="flex items-center gap-1 text-monokai-green font-medium px-1 py-1"
                 >
-                  <span className="relative flex items-center justify-center shrink-0" aria-hidden="true">
-                    <span className="w-1.5 h-1.5 rounded-full bg-monokai-green shadow-[0_0_8px_rgba(166,226,46,0.85)] animate-pulse" />
-                    <span className="absolute inset-0 blur-[3px] bg-monokai-green/55 rounded-full" />
-                  </span>
-                  <Check className="w-3 h-3 relative" strokeWidth={3} />
+                  <Check size={15} aria-hidden="true" />
                   <span className="tracking-tight text-2xs">执行成功</span>
                 </span>
               )}
-              <div className="flex items-center gap-2 px-2.5 py-1 rounded-md bg-gradient-to-b from-monokai-bg/85 to-monokai-bg/65 border border-monokai-border/75 shadow-[inset_0_1px_0_rgba(255,255,255,0.03),0_1px_2px_-1px_rgba(0,0,0,0.42)] backdrop-blur-xs">
+              <div className="flex items-center gap-1.5 px-2 py-1 border-l border-monokai-border">
                 <span
                   title="数据行数"
                   data-testid="metric-rows"
@@ -2044,19 +2019,19 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                 <span className="w-1.5 h-1.5 rounded-full bg-monokai-comment/55" />
                 <span className="absolute inset-0 blur-sm bg-monokai-comment/30 rounded-full" />
               </span>
-              <span className="text-2xs uppercase tracking-[0.12em] font-semibold">就绪待命</span>
+              <span className="text-2xs uppercase tracking-[0.12em] font-semibold">等待运行</span>
             </div>
           )}
 
           {/* Column Layout Mode & Resets */}
-          {result?.executedSql && !result.error && !result.isExplain && <ActionButton size="sm" variant="primary" disabled={loading || isStale} onClick={()=>{
+          {result?.executedSql && !result.error && !result.isExplain && <ActionButton className="wb-result-link" title="透视分析" aria-label="透视分析" size="sm" variant="secondary" icon={TableProperties} disabled={loading || isStale} onClick={()=>{
             try {
               const dataset=datasetFromQueryResult(result,result.resultId || 'result',activeTabTitle || result.queryTitle || 'SQL');
               if(dataset.catalog!==useAppStore.getState().currentDatabase)throw new Error('查询所属数据库已变化，请重新执行');
               openPivotAnalysis(dataset);
             }catch(error){toastService.error(String((error as Error).message));}
           }}>透视分析</ActionButton>}
-          {result?.executedSql && !result.error && !result.isExplain && <ActionButton size="sm" variant="secondary" disabled={loading || isStale} onClick={()=>{
+          {result?.executedSql && !result.error && !result.isExplain && <ActionButton className="wb-result-link" title="在图谱中查看" aria-label="在图谱中查看" size="sm" variant="secondary" icon={Network} disabled={loading || isStale} onClick={()=>{
             try {
               const dataset=datasetFromQueryResult(result,result.resultId || 'result',activeTabTitle || result.queryTitle || 'SQL');
               if(dataset.catalog!==useAppStore.getState().currentDatabase)throw new Error('查询所属数据库已变化，请重新执行');
@@ -2064,17 +2039,19 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
             }catch(error){toastService.error(String((error as Error).message));}
           }}>在图谱中查看</ActionButton>}
           {activeSubTab === 'data' && columns.length > 0 && (
-            <div className="hidden md:flex items-center gap-1 pl-2.5 border-l border-monokai-border/70">
+            <div className="wb-layout-options hidden md:flex items-center gap-1 pl-2.5 border-l border-monokai-border/70">
               <button
                 type="button"
                 onClick={() => {
                   setTableLayoutMode(prev => prev === 'auto' ? 'fill' : 'auto');
-                  toastService.info(tableLayoutMode === 'auto' ? '已切换为铺满容器宽度' : '已切换为紧凑内容自适应 (消除无效留白)');
+                  toastService.info(tableLayoutMode === 'auto' ? '已切换为铺满容器宽度' : '已切换为紧凑自适应');
                 }}
                 className="group flex items-center gap-1 px-2 py-1 rounded-md text-2xs border border-monokai-border/70 bg-monokai-bg/70 text-monokai-fg-muted hover:text-monokai-cyan hover:bg-monokai-cyan/10 hover:border-monokai-cyan/45 transition-all duration-200 cursor-pointer font-semibold tracking-tight"
+                aria-pressed={tableLayoutMode === 'fill'}
+                aria-label={tableLayoutMode === 'auto' ? '紧凑自适应，切换为铺满全宽' : '铺满全宽，切换为紧凑自适应'}
                 title={tableLayoutMode === 'auto' ? '当前: 智能紧凑自适应 (点击切换为铺满全宽)' : '当前: 铺满容器全宽 (点击切换为紧凑自适应)'}
               >
-                <Columns className="w-3 h-3 text-monokai-cyan/85 group-hover:text-monokai-cyan transition-colors" />
+                {tableLayoutMode === 'auto' ? <Columns3 aria-hidden size={15} /> : <Columns2 aria-hidden size={15} />}
                 <span>{tableLayoutMode === 'auto' ? '紧凑自适应' : '铺满全宽'}</span>
               </button>
 
@@ -2106,6 +2083,7 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                 ? 'bg-monokai-accent/25 text-monokai-accent border-monokai-accent/50 shadow-[0_0_10px_rgba(166,226,46,0.22)]'
                 : 'hover:bg-monokai-elevated/80 text-monokai-comment/85 hover:text-monokai-fg border-transparent hover:border-monokai-border/85'
             }`}
+            aria-pressed={isFullscreen}
             title={isFullscreen ? '退出全屏 (ESC)' : '全屏浏览结果集'}
           >
             {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
@@ -2115,9 +2093,10 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
 
       {/* 3. Main Result Content Area based on Active Subtab */}
       <div
-        className={`flex-1 relative custom-scrollbar min-h-32 ${
+        className={`flex-1 relative custom-scrollbar min-h-[72px] ${
           activeSubTab === 'explain' || activeSubTab === 'chart' || activeSubTab === 'pivot' ? 'overflow-hidden flex flex-col' : 'overflow-auto'
         }`}
+        ref={resultViewport}
         data-testid="result-content-area"
       >
         {loading && (
@@ -2156,7 +2135,7 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
               <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-monokai-pink/60 to-transparent" />
 
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5 text-monokai-pink font-bold text-sm">
+                <div className="flex items-center gap-2.5 text-[color:var(--wb-error-text,var(--monokai-pink))] font-bold text-sm">
                   <div className="relative">
                     <div className="absolute inset-0 blur-md bg-monokai-pink/55 rounded-full animate-pulse" />
                     <div className="relative w-7 h-7 rounded-lg bg-monokai-pink/15 border border-monokai-pink/40 flex items-center justify-center">
@@ -2170,10 +2149,16 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                 </div>
                 {parsedErrorInfo && (
                   <div className="flex items-center gap-1.5">
-                    {parsedErrorInfo.lineNum && (
-                      <span className="inline-flex items-center gap-1 text-2xs font-mono px-2 py-0.5 rounded-md bg-monokai-surface/85 border border-monokai-yellow/40 text-monokai-yellow font-bold shadow-[inset_0_0_0_1px_rgba(230,219,116,0.06)]">
+                    {errorSourceLine && onLocateError ? (
+                      <button type="button" onClick={onLocateError} title="在编辑器中定位失败语句"
+                        aria-label={`定位到编辑器第 ${errorSourceLine} 行`}
+                        className="inline-flex min-h-6 items-center gap-1 rounded border border-monokai-yellow/40 px-2 font-mono text-monokai-yellow hover:bg-monokai-yellow/10">
+                        <ArrowUpRight aria-hidden size={14} />第 {errorSourceLine} 行
+                      </button>
+                    ) : (errorSourceLine ?? parsedErrorInfo.lineNum) && (
+                      <span title={errorSourceLine ? '失败阶段在编辑器中的起始行' : 'DuckDB 报错行'} className="inline-flex items-center gap-1 text-2xs font-mono px-2 py-0.5 rounded-md bg-monokai-surface/85 border border-monokai-yellow/40 text-monokai-yellow font-bold shadow-[inset_0_0_0_1px_rgba(230,219,116,0.06)]">
                         <span className="text-monokai-comment/70">L</span>
-                        {parsedErrorInfo.lineNum}
+                        {errorSourceLine ?? parsedErrorInfo.lineNum}
                       </span>
                     )}
                     <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-2xs font-mono border font-bold tracking-tight ${parsedErrorInfo.badgeClass}`}>
@@ -2226,7 +2211,7 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                       }, 80);
                       toastService.info('已在流程图中高亮异常算子并打开诊断详情 (Alt+D)');
                     }}
-                    className="group flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-gradient-to-b from-monokai-pink/22 to-monokai-pink/12 hover:from-monokai-pink/32 hover:to-monokai-pink/18 border border-monokai-pink/45 text-monokai-pink text-xs font-bold transition-all duration-200 cursor-pointer shadow-[inset_0_0_0_1px_rgba(249,38,114,0.08),0_2px_6px_-2px_rgba(249,38,114,0.25)] hover:shadow-[inset_0_0_0_1px_rgba(249,38,114,0.14),0_4px_10px_-2px_rgba(249,38,114,0.35)] tracking-tight"
+                    className="group flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-gradient-to-b from-monokai-pink/22 to-monokai-pink/12 hover:from-monokai-pink/32 hover:to-monokai-pink/18 border border-monokai-pink/45 text-[color:var(--wb-error-text,var(--monokai-pink))] text-xs font-bold transition-all duration-200 cursor-pointer shadow-[inset_0_0_0_1px_rgba(249,38,114,0.08),0_2px_6px_-2px_rgba(249,38,114,0.25)] hover:shadow-[inset_0_0_0_1px_rgba(249,38,114,0.14),0_4px_10px_-2px_rgba(249,38,114,0.35)] tracking-tight"
                     title="在流程图与执行路径中定位异常算子并查看诊断原因 (Alt+D)"
                   >
                     <Workflow className="w-3.5 h-3.5 text-monokai-pink group-hover:scale-110 transition-transform" />
@@ -2256,9 +2241,9 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
             </div>
           </div>
         ) : !activeDataset && activeSubTab === 'data' ? (
-          <div className="flex h-full min-h-[220px] flex-col items-center justify-center px-6 py-8 text-center font-sans">
-            <div className="w-full max-w-md rounded-lg border border-dashed border-monokai-border/70 bg-monokai-surface/25 px-6 py-8">
-              <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-xl border border-monokai-border/60 bg-monokai-elevated text-monokai-comment">
+          <div className="flex h-full min-h-28 items-center justify-center px-3 py-2 text-center font-sans">
+            <div className="flex flex-col items-center gap-1.5">
+              <div className="flex items-center justify-center text-monokai-comment">
                 {loading ? (
                   <Loader2 className="h-5 w-5 animate-spin text-monokai-cyan" />
                 ) : (
@@ -2272,14 +2257,14 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
               <p className="mx-auto max-w-sm text-meta leading-relaxed text-monokai-comment">
                 {loading
                   ? '完成后结果会显示在此，期间可继续编辑 SQL。'
-                  : '按 Ctrl+Enter 运行 SQL。结果可在上方切换数据、图表、透视与执行计划。'}
+                  : <>点击「运行」或按 <kbd className="wb-kbd">Ctrl+Enter</kbd> 执行选区或当前语句</>}
               </p>
             </div>
           </div>
         ) : activeSubTab === 'data' ? (
           <div className="result-data-grid inline-block align-middle font-sans text-xs" style={{ fontFamily: RESULT_TABLE_FONT }}>
             {/* Banner when query result is an EXPLAIN query in Data grid — Premium Tier */}
-            {(result?.isExplain || columns.some(c => c.toLowerCase().includes('explain_'))) && (
+            {planResult && (
               <div className="m-3 p-3 rounded-lg border border-monokai-yellow/45 bg-gradient-to-r from-monokai-yellow/12 via-monokai-yellow/8 to-monokai-yellow/12 flex items-center justify-between text-xs font-sans shadow-[inset_0_0_0_1px_rgba(230,219,116,0.06),0_2px_8px_-2px_rgba(230,219,116,0.18)] shrink-0 relative overflow-hidden">
                 <div className="absolute inset-y-0 left-0 w-1 bg-gradient-to-b from-monokai-yellow/55 via-monokai-yellow/85 to-monokai-yellow/55" />
                 <div className="flex items-center gap-2.5 text-monokai-yellow pl-2">
@@ -2301,10 +2286,10 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
               </div>
             )}
             <table
-              className={`border-collapse select-text ${tableLayoutMode === 'fill' ? 'w-full' : 'w-max'}`}
+              className="border-collapse select-text w-max"
               style={{
                 tableLayout: 'fixed',
-                width: tableLayoutMode === 'fill' ? '100%' : autoTablePixelWidth,
+                width: tablePixelWidth,
                 fontFamily: RESULT_TABLE_FONT,
               }}
             >
@@ -2325,12 +2310,14 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
               <thead className="sticky top-0 z-20 select-none">
                 <tr className="h-11 border-b border-monokai-border/40">
                   <th className="w-12 px-2 py-1.5 text-center font-semibold text-monokai-comment/45 border-r border-monokai-border/30 sticky left-0 z-30" style={{ textAlign: 'center', fontFamily: RESULT_TABLE_FONT }}>
-                    <span className="text-2xs uppercase tracking-[0.12em] font-sans">#</span>
+                    <span className="text-2xs uppercase tracking-[0.12em] font-sans" aria-label="行号">#</span>
                   </th>
                   {columns.map((col, colIdx) => {
                     const type = result?.columnTypeMap?.[col] || (result?.columnTypes ? result.columnTypes[colIdx] : undefined) || 'VARCHAR';
                     const isSelected = selectedColumn === col;
-                    const isSorted = sortColumn === col;
+                    const priority = sortRules.findIndex(rule => rule.column === col);
+                    const direction = sortRules[priority]?.direction;
+                    const DirectionIcon = direction === 'asc' ? ArrowUp : ArrowDown;
 
                     return (
                       <th
@@ -2341,14 +2328,17 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                           fontFamily: RESULT_TABLE_FONT,
                           textAlign: 'center',
                         }}
-                        onClick={() => handleHeaderClick(col)}
+                        aria-sort={priority === 0 ? (direction === 'asc' ? 'ascending' : 'descending') : undefined}
                         className={`relative px-2 py-1.5 border-r border-monokai-border/25 cursor-pointer transition-colors duration-150 group/th text-center font-sans overflow-hidden ${
                           isSelected
                             ? 'result-th-selected'
                             : ''
                         }`}
                       >
-                        <div className="flex flex-col items-center justify-center gap-0.5 min-w-0 w-full leading-tight">
+                        <button type="button" onClick={() => handleHeaderClick(col)}
+                          aria-description={direction ? `第 ${priority + 1} 优先级，${direction === 'asc' ? '升序，点击降序' : '降序，点击移除'}` : '点击按此列升序排列'}
+                          className="flex flex-col items-center justify-center gap-0.5 min-w-0 w-full leading-tight cursor-pointer">
+                          <span className="sr-only">排序 </span>
                           <div className="flex items-center justify-center gap-1 min-w-0 max-w-full">
                             <span
                               className={`font-medium text-meta tracking-tight transition-colors truncate max-w-full ${
@@ -2358,9 +2348,10 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                             >
                               {col}
                             </span>
-                            {isSorted && (
-                              <span className="text-monokai-comment/80 text-3xs font-black shrink-0 animate-in fade-in zoom-in-95 duration-150 tabular-nums">
-                                {sortDirection === 'asc' ? '▲' : '▼'}
+                            {direction && (
+                              <span className="inline-flex items-center shrink-0 text-monokai-cyan text-2xs tabular-nums" aria-hidden="true">
+                                <DirectionIcon size={14} />
+                                {sortRules.length > 1 && priority + 1}
                               </span>
                             )}
                           </div>
@@ -2370,16 +2361,40 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                           >
                             {type}
                           </span>
-                        </div>
+                        </button>
 
                         <div
-                          onMouseDown={(e) => handleResizeStart(e, col)}
-                          onDoubleClick={(e) => handleResetColWidth(e, col)}
-                          onClick={(e) => e.stopPropagation()}
-                          className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize hover:bg-monokai-fg/[0.04] active:bg-monokai-yellow/15 transition-all opacity-0 group-hover/th:opacity-100 z-10 flex items-center justify-center"
-                          title="拖拽调整列宽，双击恢复最佳自适应"
+                          role="separator" aria-orientation="vertical" tabIndex={0}
+                          aria-label={`调整 ${col} 列宽`} aria-valuemin={minColumnWidth(col)}
+                          aria-valuemax={maxColumnWidth(col)}
+                          aria-valuenow={resolvedColWidths[col]} aria-valuetext={`${resolvedColWidths[col]} 像素`}
+                          onPointerDown={event => {
+                            if (event.button !== 0 || !event.isPrimary) return;
+                            event.currentTarget.setPointerCapture(event.pointerId);
+                            resizingRef.current = { pointer: event.pointerId, startX: event.clientX, width: resolvedColWidths[col] };
+                          }}
+                          onPointerMove={event => {
+                            const start = resizingRef.current;
+                            if (start?.pointer === event.pointerId && event.currentTarget.hasPointerCapture(event.pointerId)) {
+                              resizeColumn(col, start.width + event.clientX - start.startX);
+                            }
+                          }}
+                          onLostPointerCapture={() => { resizingRef.current = null; }}
+                          onDoubleClick={() => resetColumn(col)}
+                          onKeyDown={event => {
+                            if (event.ctrlKey || event.metaKey || event.altKey) return;
+                            if (event.key === 'Enter') resetColumn(col);
+                            else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                              const step = event.shiftKey ? 1 : 16;
+                              resizeColumn(col, resolvedColWidths[col] + (event.key === 'ArrowRight' ? step : -step));
+                            } else return;
+                            event.preventDefault();
+                            event.stopPropagation();
+                          }}
+                          className="absolute right-0 inset-y-0 w-2 touch-none cursor-col-resize text-monokai-comment hover:text-monokai-cyan active:bg-monokai-cyan/20 opacity-0 group-hover/th:opacity-100 focus-visible:opacity-100 active:opacity-100 z-10 flex items-center justify-center"
+                          title="拖动或按左右键调整列宽，双击或按 Enter 恢复自适应"
                         >
-                          <div className="w-px h-3 bg-monokai-border/60" />
+                          <span aria-hidden className="w-1 h-4 border-x border-current" />
                         </div>
                       </th>
                     );
@@ -2387,7 +2402,15 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-monokai-border/35 bg-monokai-bg text-monokai-fg font-sans text-xs text-center" style={{ fontFamily: RESULT_TABLE_FONT }}>
-                {displayedRows.length === 0 ? null : (
+                {displayedRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={columns.length + 1} className="py-2 px-2 text-monokai-comment">
+                      <span role="status">{rawRows.length ? '没有匹配的行' : '查询返回 0 行'}</span>
+                      {rawRows.length > 0 && <button className="ml-2 min-h-6 text-monokai-cyan hover:underline"
+                        onClick={clearSearch}>清空搜索</button>}
+                    </td>
+                  </tr>
+                ) : (
                   displayedRows.map((row: any, rIdx: number) => (
                     <tr
                       key={rIdx}
@@ -2397,23 +2420,26 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                         <span className="group-hover:text-monokai-fg-muted transition-colors">{startIndex + rIdx + 1}</span>
                       </td>
                       {columns.map((col, colIdx) => {
-                        const val = row[col];
+                        const raw = row[col];
+                        const json = nestedText(raw);
+                        const val = json && json.length > 32 ? json : raw;
                         const colType = result?.columnTypeMap?.[col] || (result?.columnTypes ? result.columnTypes[colIdx] : undefined) || 'VARCHAR';
                         const isSelected = selectedColumn === col;
                         const tUpper = (colType || '').toUpperCase();
                         const isNumeric = ['INT', 'DECIMAL', 'FLOAT', 'DOUBLE', 'NUMERIC', 'REAL', 'BIGINT', 'HUGEINT', 'TINYINT', 'SMALLINT'].some(k => tUpper.includes(k));
-                        const isTemporal = tUpper.includes('DATE') || tUpper.includes('TIME');
                         const isPlainString = typeof val === 'string';
-                        const isJson = isPlainString && ((val.startsWith('{') && val.endsWith('}')) || (val.startsWith('[') && val.endsWith(']')));
-                        const isExplain = isPlainString && (col.toLowerCase().includes('explain_') || val.includes('┌') || val.includes('PROJECTION'));
+                        const isJson = isPlainString && (Boolean(json) || isJsonContainer(val));
+                        const isExplain = !isJson && isPlainString && (
+                          (planResult && col === 'explain_value') ||
+                          (val.includes('┌─') && val.includes('│') && val.includes('└─'))
+                        );
                         const isMultiline = isPlainString && val.includes('\n');
                         const isLongText = isPlainString && val.length > 80 && !isNumeric;
                         const isSpecialText = isExplain || isJson || isMultiline || isLongText;
 
                         let formattedVal: React.ReactNode = val;
                         if (isSpecialText) {
-                          const cellKey = `${rIdx}-${col}`;
-                          const isExpanded = Boolean(expandedCells[cellKey] ?? (isExplain ? expandedExplainRow : false));
+                          const isExpanded = expandedCells.get(row)?.has(col) ?? false;
                           const lineCount = isPlainString ? val.split('\n').length : 1;
 
                           // Badges & Labels
@@ -2440,8 +2466,8 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
 
                           formattedVal = (
                             <div className="flex flex-col items-center gap-1 py-0.5 w-full font-sans">
-                              <div className="flex items-center justify-center gap-2 flex-wrap">
-                                <div className="flex items-center justify-center gap-1.5 font-sans text-meta min-w-0">
+                              <div className="flex w-full items-center justify-center gap-2 flex-wrap">
+                                <div className="flex max-w-full items-center justify-center gap-1.5 font-sans text-meta min-w-0">
                                   <Code2 className={`w-3.5 h-3.5 shrink-0 ${badgeColor}`} />
                                   <span className={`font-bold shrink-0 text-2xs ${badgeColor}`}>[{badgeLabel}]</span>
                                   {lineCount > 1 && (
@@ -2454,23 +2480,23 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                                 <div className="flex items-center justify-center gap-1 shrink-0">
                                   <button
                                     type="button"
+                                    aria-expanded={isExpanded}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      setExpandedCells(prev => ({ ...prev, [cellKey]: !isExpanded }));
-                                      if (isExplain) setExpandedExplainRow(!isExpanded);
+                                      toggleCell(row, col);
                                     }}
-                                    className="px-1.5 py-0.5 rounded bg-monokai-surface hover:bg-monokai-elevated border border-monokai-border text-2xs text-monokai-fg hover:text-monokai-cyan font-sans cursor-pointer transition-colors"
+                                    className="min-h-6 px-1.5 py-0.5 rounded bg-monokai-surface hover:bg-monokai-elevated border border-monokai-border text-2xs text-monokai-fg hover:text-monokai-cyan font-sans cursor-pointer transition-colors"
                                   >
                                     {isExpanded ? '收起' : '展开'}
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={(e) => {
+                                    onClick={async (e) => {
                                       e.stopPropagation();
-                                      navigator.clipboard.writeText(String(val));
-                                      toastService.success('已复制完整内容');
+                                      await copyCellText(String(val), '完整内容');
                                     }}
-                                    className="p-1 rounded hover:bg-monokai-elevated text-monokai-comment hover:text-monokai-fg cursor-pointer transition-colors"
+                                    className="grid size-6 place-items-center rounded hover:bg-monokai-elevated text-monokai-comment hover:text-monokai-fg cursor-pointer transition-colors"
+                                    aria-label={`复制第 ${startIndex + rIdx + 1} 行 ${col} 全文`}
                                     title="复制全文"
                                   >
                                     <Copy className="w-3 h-3" />
@@ -2490,29 +2516,22 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                                 </div>
                               </div>
                               {isExpanded && (
-                                <div className="mt-1.5 p-2.5 rounded-lg bg-monokai-sidebar border border-monokai-border font-sans text-meta text-monokai-fg leading-relaxed max-h-72 overflow-auto whitespace-pre custom-scrollbar select-text shadow-inner text-left">
-                                  {isJson ? (() => {
-                                    try {
-                                      return JSON.stringify(JSON.parse(String(val)), null, 2);
-                                    } catch {
-                                      return String(val);
-                                    }
-                                  })() : String(val)}
+                                <div
+                                  role="region"
+                                  aria-label={`第 ${startIndex + rIdx + 1} 行 ${col} 完整内容`}
+                                  tabIndex={0}
+                                  className="w-full mt-1.5 p-2.5 rounded-lg bg-monokai-sidebar border border-monokai-border font-mono text-meta text-monokai-fg leading-relaxed max-h-72 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] custom-scrollbar select-text shadow-inner text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-monokai-cyan"
+                                >
+                                  {isJson ? indentResultJson(val) : String(val)}
                                 </div>
                               )}
                             </div>
                           );
                         } else if (val === null || val === undefined) {
-                          formattedVal = <span className="text-monokai-comment/55 italic font-sans text-meta tracking-wide">NULL</span>;
-                        } else if (isTemporal) {
-                          formattedVal = tUpper.includes('TIME') ? formatTimestamp(val) : formatDate(val);
-                        } else if (typeof val === 'number') {
-                          formattedVal = formatTableValue(val, col, {
-                            unit: inferChartUnit(col), compact: false, thousandSeparator: true,
-                            decimals: Number.isInteger(val) ? 0 : 2,
-                          });
+                          formattedVal = <span className="text-monokai-comment italic font-sans text-meta tracking-wide">NULL</span>;
                         } else {
-                          formattedVal = formatCellValue(val, colType);
+                          // Raw SQL values must not acquire chart units or rounding from a column alias.
+                          formattedVal = resultText(val, colType);
                         }
 
                         return (
@@ -2524,8 +2543,16 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                               fontFamily: RESULT_TABLE_FONT,
                               textAlign: 'center',
                             }}
-                            onClick={() => onSelectColumn?.(col)}
-                            onContextMenu={e => handleCellContextMenu(e, col, val)}
+                            onClick={() => onSelectColumn?.(col, 'cell')}
+                            tabIndex={rIdx === 0 && colIdx === 0 ? 0 : -1}
+                            aria-keyshortcuts="Shift+F10"
+                            aria-description="方向键移动，Shift+F10 打开单元格操作，Enter 查看列"
+                            onKeyDown={event => handleCellKey(event, col, raw)}
+                            onContextMenu={event => {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              openCellMenu(event.currentTarget, col, raw, event.clientX || event.clientY ? event : undefined);
+                            }}
                             className={`px-3 py-2 border-r border-monokai-border/35 cursor-context-menu overflow-hidden transition-colors duration-100 text-center font-sans ${
                               isSpecialText
                                 ? ''
@@ -2535,23 +2562,9 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                                 ? 'bg-monokai-yellow/12 text-monokai-yellow font-semibold'
                                 : 'group-hover:bg-monokai-elevated/30'
                             }`}
-                            title={typeof val === 'string' || typeof val === 'number' ? String(val) : undefined}
+                            title={typeof formattedVal === 'string' ? formattedVal : typeof val === 'string' ? val : undefined}
                           >
-                            {col === 'status' ? (
-                              <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-2xs font-semibold border ${
-                                val === 'completed' ? 'bg-monokai-green/15 text-monokai-green border-monokai-green/35' :
-                                val === 'pending' ? 'bg-monokai-yellow/15 text-monokai-yellow border-monokai-yellow/35' :
-                                'bg-monokai-pink/15 text-monokai-pink border-monokai-pink/35'
-                              }`}>
-                                <span className={`w-1.5 h-1.5 rounded-full ${
-                                  val === 'completed' ? 'bg-monokai-green' :
-                                  val === 'pending' ? 'bg-monokai-yellow' : 'bg-monokai-pink'
-                                } ${val === 'completed' ? 'shadow-[0_0_4px_rgba(166,226,46,0.55)]' : val === 'pending' ? 'shadow-[0_0_4px_rgba(230,219,116,0.55)]' : 'shadow-[0_0_4px_rgba(249,38,114,0.55)]'}`} />
-                                {String(val)}
-                              </span>
-                            ) : (
-                              formattedVal
-                            )}
+                            {formattedVal}
                           </td>
                         );
                       })}
@@ -2883,13 +2896,13 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                     <BarChart2 className="w-4.5 h-4.5 text-monokai-cyan/80" strokeWidth={1.75} />
                   </div>
                   <div className="text-center space-y-0.5">
-                    <span className="block text-xs font-semibold tracking-tight text-monokai-fg-muted">暂无可可视化的数据行</span>
+                    <span className="block text-xs font-semibold tracking-tight text-monokai-fg-muted">暂无可视化数据</span>
                     <span className="block text-2xs text-monokai-comment/75">执行 SQL 查询后将自动生成图表</span>
                   </div>
                 </div>
               ) : (
                 <div ref={chartHostRef} id="sql-result-chart" data-chart-viewport className="h-full min-h-0">
-                  <ChartRenderer chartSpec={resultChartSpec} hideTitle />
+                  <ChartRenderer chartSpec={widgetRowsToChartSpec(filteredRows, resultChartConfig)} hideTitle />
                 </div>
               )}
             </div>
@@ -3307,7 +3320,7 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
               loading={loadingExplain}
               totalRows={rawRows.length}
               executionTime={explainPlanMs ?? 0}
-              activeSql={activeTabSql}
+              activeSql={explainSqlSource}
               planSourceSql={planSourceSql}
               planFetchedAt={planFetchedAt}
               analyzeMode={explainAnalyzeMode}
@@ -3324,7 +3337,7 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                 );
               }}
               onRefreshExplain={() => {
-                const sql = normalizeSqlForExplain(activeTabSql);
+                const sql = normalizeSqlForExplain(explainSqlSource);
                 if (!sql) {
                   toastService.warning('当前无待分析的 SQL 查询');
                   return;
@@ -3363,12 +3376,12 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
         )}
       </div>
 
-      {/* 4. Bottom Pagination — data/chart/pivot only (irrelevant on explain) */}
-      {activeSubTab !== 'explain' && (
-      <div className="min-h-8 py-1 gap-1 flex-wrap whitespace-nowrap shrink-0 border-t border-monokai-border bg-gradient-to-b from-monokai-sidebar/95 via-monokai-sidebar to-monokai-bg/40 px-3 flex items-center justify-between text-xs font-mono text-monokai-comment relative">
+      {/* Chart and pivot use all filtered rows, only the grid is paginated. */}
+      {activeSubTab === 'data' && columns.length > 0 && (
+      <div role="group" aria-label="结果分页" className="min-h-8 py-1 max-sm:py-0.5 gap-1 flex-wrap max-sm:px-2 whitespace-nowrap shrink-0 border-t border-monokai-border bg-gradient-to-b from-monokai-sidebar/95 via-monokai-sidebar to-monokai-bg/40 px-3 flex items-center justify-between text-xs font-mono text-monokai-comment relative">
         {/* Subtle hairline for depth */}
         <span className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-monokai-fg/8 to-transparent" />
-        <div className="flex items-center gap-1 text-meta">
+        <div className="flex items-center gap-1 text-meta [&>button]:min-w-6 [&>button]:min-h-6">
           <button
             onClick={() => setCurrentPage(1)}
             disabled={validCurrentPage <= 1}
@@ -3378,7 +3391,7 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
             <ChevronsLeft className="w-3.5 h-3.5" />
           </button>
           <button
-            onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+            onClick={() => setCurrentPage(validCurrentPage - 1)}
             disabled={validCurrentPage <= 1}
             className="p-1 rounded hover:bg-monokai-surface hover:text-monokai-fg disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
             title="上一页"
@@ -3393,7 +3406,7 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
           </span>
 
           <button
-            onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+            onClick={() => setCurrentPage(validCurrentPage + 1)}
             disabled={validCurrentPage >= totalPages}
             className="p-1 rounded hover:bg-monokai-surface hover:text-monokai-fg disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
             title="下一页"
@@ -3409,22 +3422,23 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
             <ChevronsRight className="w-3.5 h-3.5" />
           </button>
 
-          <span className="text-monokai-comment text-meta ml-2 font-sans">
+          <span className="sr-only sm:not-sr-only sm:ml-2 text-monokai-comment text-meta font-sans">
             第 {validCurrentPage} 页, 共 {totalPages} 页
           </span>
         </div>
 
-        <div className="flex items-center gap-3 text-meta">
+        <div className="flex items-center gap-3 max-sm:gap-1.5 text-meta">
           {/* Page Size Selector */}
           <div className="flex items-center gap-1.5 font-sans">
-            <span className="text-monokai-comment">每页:</span>
+            <span className="hidden sm:inline text-monokai-comment">每页:</span>
             <select
+              aria-label="每页行数"
               value={pageSize}
               onChange={e => {
                 setPageSize(Number(e.target.value));
                 setCurrentPage(1);
               }}
-              className="bg-monokai-surface border border-monokai-border rounded px-1.5 py-0.5 text-xs text-monokai-fg font-mono outline-none cursor-pointer hover:border-monokai-yellow transition-colors"
+              className="bg-monokai-surface border border-monokai-border rounded px-1.5 py-0.5 text-xs text-monokai-fg font-mono focus-visible:outline focus-visible:outline-monokai-accent cursor-pointer hover:border-monokai-yellow transition-colors"
             >
               <option value={25}>25 行</option>
               <option value={50}>50 行</option>
@@ -3435,48 +3449,38 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
             </select>
           </div>
 
-          <span className="tabular-nums">
+          <span role="status" className="tabular-nums">
             {totalFilteredCount === 0 ? '0' : `${startIndex + 1}-${endIndex}`} / {totalFilteredCount} 行
           </span>
 
-          <button
-            onClick={() => toastService.info('当前为 Monokai Pro 高性能数据网格渲染')}
-            className="p-1 rounded hover:bg-monokai-surface text-monokai-comment hover:text-monokai-fg cursor-pointer transition-colors"
-            title="表格渲染设置"
-          >
-            <Settings className="w-3.5 h-3.5" />
-          </button>
         </div>
       </div>
       )}
 
       {/* 5. Sort Panel — Floating panel for managing multi-column sort rules (MECE: 数据变换组) */}
-      {showSortPanel && (
-        <div className="fixed right-4 top-20 z-40 w-80 rounded-xl border border-monokai-border bg-monokai-elevated shadow-2xl overflow-hidden">
+      {showSortPanel && createPortal(
+        <div ref={sortPanel} id={sortPanelId} role="dialog" aria-label="排序规则"
+          className="wb-sql-popup fixed right-3 top-[min(5rem,8dvh)] z-[9998] flex flex-col font-sans text-monokai-fg text-xs w-80 max-w-[calc(100vw-24px)] max-h-[84dvh] rounded-xl border border-monokai-border bg-monokai-elevated shadow-2xl overflow-hidden">
           {/* Header */}
-          <div className="flex items-center justify-between px-4 py-3 border-b border-monokai-border bg-gradient-to-b from-monokai-surface to-monokai-surface/80">
-            {/* MECE 分类标签 */}
+          <div className="flex items-center justify-between px-4 py-3 border-b border-monokai-border">
             <div className="flex items-center gap-2">
               <div className="flex items-center justify-center w-7 h-7 rounded-lg bg-monokai-cyan/15 border border-monokai-cyan/30">
                 <ArrowUpDown className="w-3.5 h-3.5 text-monokai-cyan" />
               </div>
-              <div>
-                <span className="text-sm font-semibold text-monokai-fg">排序规则</span>
-                <span className="ml-2 text-3xs px-1.5 py-0.5 rounded bg-monokai-cyan/10 text-monokai-cyan font-medium">数据变换</span>
-              </div>
+              <span className="text-sm font-semibold text-monokai-fg">排序规则</span>
             </div>
             <div className="flex items-center gap-1">
-              {(sortRules.length > 0 || sortColumn) && (
+              {sortRules.length > 0 && (
                 <button
                   onClick={handleClearAllSortRules}
                   className="p-1.5 text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/10 rounded-md transition-colors"
-                  title="清除所有排序规则 (Ctrl+Shift+S)"
+                  title="清除所有排序规则"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                 </button>
               )}
               <button
-                onClick={() => setShowSortPanel(false)}
+                data-close-sort="" aria-label="关闭排序规则" onClick={closeSort}
                 className="p-1.5 text-monokai-comment hover:text-monokai-fg hover:bg-monokai-surface rounded-md transition-colors"
                 title="关闭 (ESC)"
               >
@@ -3486,15 +3490,15 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
           </div>
 
           {/* Sort Rules */}
-          <div className="p-3 space-y-2 max-h-[300px] overflow-y-auto custom-scrollbar">
+          <div className="min-h-0 p-3 space-y-2 overflow-y-auto custom-scrollbar">
             {/* Current Sort Rules */}
-            {(sortRules.length > 0 || sortColumn) ? (
+            {(sortRules.length > 0) ? (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-2xs font-semibold uppercase tracking-wider text-monokai-comment">已添加排序</span>
-                  <span className="text-3xs text-monokai-cyan/70">优先级: 按数字顺序</span>
+                  <span className="text-3xs text-monokai-cyan/70">按优先级排列</span>
                 </div>
-                {(sortColumn && !sortRules.some(r => r.column === sortColumn) ? [{ column: sortColumn, direction: sortDirection || 'asc', priority: -1 }] : sortRules).map((rule, idx) => (
+                {sortRules.map((rule, idx) => (
                   <div
                     key={rule.column}
                     className="flex items-center gap-2 p-2 rounded-lg bg-monokai-bg/60 border border-monokai-border/60 hover:border-monokai-cyan/40 transition-colors"
@@ -3504,18 +3508,22 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                     </span>
                     <span className="flex-1 text-xs font-mono text-monokai-fg truncate" title={rule.column}>{rule.column}</span>
                     <button
+                      data-sort-direction=""
+                      aria-label={`${rule.column} ${rule.direction === 'asc' ? '升序，切换为降序' : '降序，切换为升序'}`}
                       onClick={() => handleToggleSortDirection(rule.column)}
-                      className={`px-2 py-1 text-2xs font-bold rounded border transition-colors ${
+                      className={`inline-flex items-center gap-1 min-h-6 shrink-0 px-2 py-1 text-2xs font-bold rounded border transition-colors ${
                         rule.direction === 'asc'
                           ? 'bg-monokai-cyan/15 text-monokai-cyan border-monokai-cyan/40 hover:bg-monokai-cyan/25'
                           : 'bg-monokai-yellow/15 text-monokai-yellow border-monokai-yellow/40 hover:bg-monokai-yellow/25'
                       }`}
                     >
-                      {rule.direction === 'asc' ? '▲ 升序' : '▼ 降序'}
+                      {rule.direction === 'asc' ? <ArrowUp size={14} aria-hidden /> : <ArrowDown size={14} aria-hidden />}
+                      {rule.direction === 'asc' ? '升序' : '降序'}
                     </button>
                     <button
+                      aria-label={`移除 ${rule.column} 排序`}
                       onClick={() => handleRemoveSortRule(rule.column)}
-                      className="p-1 text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/10 rounded transition-colors"
+                      className="p-1 min-w-6 min-h-6 shrink-0 text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/10 rounded transition-colors"
                       title="移除此排序规则"
                     >
                       <X className="w-3 h-3" />
@@ -3534,15 +3542,16 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
             {/* Add Sort Column */}
             <div className="pt-2 border-t border-monokai-border/40 space-y-1.5">
               <span className="text-2xs font-semibold uppercase tracking-wider text-monokai-comment">添加排序列</span>
-              <div className="flex flex-wrap gap-1 max-h-32 overflow-y-auto custom-scrollbar">
+              <div className="flex flex-wrap gap-1">
+                {columns.length === sortRules.length && <span className="text-monokai-comment">已添加全部列</span>}
                 {columns
-                  .filter(col => !sortRules.some(r => r.column === col) && col !== sortColumn)
-                  .slice(0, 12)
+                  .filter(col => !sortRules.some(r => r.column === col))
                   .map(col => (
                     <button
                       key={col}
+                      title={col}
                       onClick={() => handleAddSortRule(col)}
-                      className="px-2 py-1 text-2xs font-mono rounded border border-dashed border-monokai-border/60 hover:border-monokai-cyan/50 hover:text-monokai-cyan hover:bg-monokai-cyan/10 text-monokai-comment transition-colors"
+                      className="max-w-full truncate min-h-6 px-2 py-1 text-2xs font-mono rounded border border-dashed border-monokai-border/60 hover:border-monokai-cyan/50 hover:text-monokai-cyan hover:bg-monokai-cyan/10 text-monokai-comment transition-colors"
                     >
                       + {col}
                     </button>
@@ -3551,363 +3560,257 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
             </div>
           </div>
 
-          {/* Footer with shortcuts hint */}
-          <div className="px-4 py-2 border-t border-monokai-border bg-monokai-bg/60 space-y-1">
-            <div className="flex items-center gap-2 text-2xs text-monokai-comment">
-              <kbd className="px-1 py-0.5 rounded bg-monokai-surface border border-monokai-border text-3xs font-mono">Ctrl+Shift+S</kbd>
-              <span>切换面板</span>
-              <span className="mx-1">·</span>
-              <kbd className="px-1 py-0.5 rounded bg-monokai-surface border border-monokai-border text-3xs font-mono">ESC</kbd>
-              <span>关闭</span>
-            </div>
-            <p className="text-3xs text-monokai-comment/60">💡 提示：多字段排序按优先级依次应用，点击表头可直接添加单字段排序</p>
-          </div>
-        </div>
+          <p className="shrink-0 px-4 py-2 border-t border-monokai-border text-xs text-monokai-fg-muted">
+            按编号依次排序，空值排在最后。Esc 关闭
+          </p>
+        </div>, document.body
       )}
 
-      {/* 6. Cell Right-Click Context Menu matching screenshot */}
-      {cellMenu && cellMenu.visible && (
+      {/* Cell actions share keyboard navigation with the workspace menus. */}
+      {cellMenu && createPortal(
         <div
           ref={cellMenuRef}
-          className="fixed z-50 w-52 rounded-lg bg-monokai-elevated border border-monokai-border shadow-2xl py-1 text-xs text-monokai-fg font-sans"
-          style={{
-            top: Math.min(cellMenu.y, window.innerHeight - 260),
-            left: Math.min(cellMenu.x, window.innerWidth - 220),
+          role="group" aria-label="单元格操作"
+          onKeyDown={event => {
+            if (event.key === 'Escape') {
+              event.stopPropagation();
+              event.preventDefault();
+              closeCellMenu();
+            } else if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
+              moveMenuFocus(event.currentTarget, event.nativeEvent);
+            }
           }}
+          className="wb-sql-popup fixed z-[9998] w-56 max-w-[calc(100vw-16px)] max-h-[calc(100dvh-16px)] overflow-y-auto rounded-lg bg-monokai-elevated border border-monokai-border shadow-xl py-1 text-xs text-monokai-fg font-sans"
         >
-          <button
-            onClick={() => handleApplyCellFilter('=')}
-            className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-monokai-surface hover:text-monokai-fg text-left cursor-pointer"
-          >
-            <Filter className="w-3.5 h-3.5 text-monokai-cyan" />
-            <span>筛选 = '{String(cellMenu.value)}'</span>
-          </button>
-          <button
-            onClick={() => handleApplyCellFilter('!=')}
-            className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-monokai-surface hover:text-monokai-fg text-left cursor-pointer"
-          >
-            <Filter className="w-3.5 h-3.5 text-monokai-comment" />
-            <span>筛选 ≠ '{String(cellMenu.value)}'</span>
-          </button>
-          <button
-            onClick={handleGroupFromCell}
-            className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-monokai-surface hover:text-monokai-fg text-left cursor-pointer"
-          >
-            <Layers className="w-3.5 h-3.5 text-monokai-green" />
-            <span>按 {cellMenu.column} 分组</span>
-          </button>
-          <button
-            onClick={handleGroupFromCell}
-            className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-monokai-surface hover:text-monokai-fg text-left cursor-pointer"
-          >
-            <Sigma className="w-3.5 h-3.5 text-monokai-yellow" />
-            <span>Count by this column</span>
-          </button>
-          <button
-            onClick={() => {
-              navigator.clipboard.writeText(cellMenu.column);
-              setCellMenu(null);
-              toastService.success(`已复制列名: ${cellMenu.column}`);
-            }}
-            className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-monokai-surface hover:text-monokai-fg text-left cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5 text-monokai-cyan" />
-            <span>Add to SELECT</span>
-          </button>
-          <div className="my-1 border-t border-monokai-border-subtle" />
-          <button
-            onClick={() => {
-              navigator.clipboard.writeText(String(cellMenu.value));
-              setCellMenu(null);
-              toastService.success('已复制单元格值');
-            }}
-            className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-monokai-surface hover:text-monokai-fg text-left cursor-pointer"
-          >
-            <Copy className="w-3.5 h-3.5 text-monokai-comment" />
-            <span>Copy value</span>
-          </button>
-          <button
-            onClick={() => {
-              navigator.clipboard.writeText(cellMenu.column);
-              setCellMenu(null);
-              toastService.success('已复制列名');
-            }}
-            className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-monokai-surface hover:text-monokai-fg text-left cursor-pointer"
-          >
-            <Copy className="w-3.5 h-3.5 text-monokai-comment" />
-            <span>Copy column name</span>
-          </button>
-        </div>
+          <div className="truncate px-3 py-1.5 border-b border-monokai-border text-monokai-fg-muted font-mono" title={cellMenu.column}>
+            {cellMenu.column}
+          </div>
+          {[
+            { icon: Equal, label: cellMenu.value == null ? '筛选空值' : '筛选 = ' + (cellMenu.text || "''"), run: () => handleApplyCellFilter('=') },
+            { icon: EqualNot, label: cellMenu.value == null ? '筛选非空值' : '筛选 ≠ ' + (cellMenu.text || "''"), run: () => handleApplyCellFilter('!=') },
+            { icon: Layers, label: '按 ' + cellMenu.column + ' 分组计数', run: handleGroupFromCell },
+            { icon: Copy, label: '复制单元格值', run: () => copyCellText(cellMenu.text, '单元格值') },
+            { icon: Columns, label: '复制列名', run: () => copyCellText(cellMenu.column, '列名') },
+          ].map(({ icon: Icon, label, run }, index) => (
+            <button key={index} type="button" title={label} onClick={run}
+              className="flex w-full items-center gap-2 px-3 h-8 hover:bg-monokai-surface text-left cursor-pointer">
+              <Icon size={15} aria-hidden="true" className="shrink-0 text-monokai-comment" />
+              <span className="truncate">{label}</span>
+            </button>
+          ))}
+        </div>, document.body
       )}
 
       {/* 7. Filter Modal — Enhanced with AND/OR Logic */}
-      {showFilterModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 select-none font-sans">
-          <div className="w-full max-w-2xl rounded-xl border border-monokai-border bg-monokai-elevated shadow-2xl space-y-0 overflow-hidden">
-            {/* Header */}
-            <div className="flex items-center justify-between px-5 py-4 border-b border-monokai-border bg-gradient-to-b from-monokai-surface to-monokai-surface/80">
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-monokai-yellow/20 to-monokai-yellow/10 border border-monokai-yellow/40 flex items-center justify-center">
-                  <Filter className="w-4.5 h-4.5 text-monokai-yellow" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-semibold text-monokai-fg tracking-tight">条件筛选</h2>
-                  <p className="text-meta text-monokai-comment">多条件 AND/OR 逻辑，生成 SQL WHERE 子句</p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-2xs text-monokai-comment px-2 py-1 rounded-md bg-monokai-bg border border-monokai-border">
-                  {columns.length} 列
-                </span>
-                <button onClick={() => setShowFilterModal(false)} className="p-2 text-monokai-comment hover:text-monokai-fg hover:bg-monokai-surface rounded-md transition-colors">
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
+      <ModalShell open={showFilterModal} onClose={closeFilters} title="条件筛选"
+        description="在新查询中筛选，保留原结果" icon={Filter} badge={`${columns.length} 列`}
+        footer={<>
+          <button type="button" onClick={resetFilters} className="mr-auto flex items-center gap-1 text-xs text-monokai-comment hover:text-monokai-fg min-h-8">
+            <RotateCcw size={14} />重置
+          </button>
+          <ActionButton variant="secondary" size="sm" onClick={closeFilters}>取消</ActionButton>
+          <ActionButton variant="primary" size="sm" icon={Check} disabled={!filterSql} onClick={handleGeneratedFilterSql}>应用筛选</ActionButton>
+        </>}>
+        <div className="space-y-3">
+          {/* Quick Presets */}
+          <div className="flex items-center gap-2 flex-wrap [&>button]:max-w-full [&>button]:truncate">
+            <span className="text-2xs text-monokai-comment font-medium uppercase tracking-wide">快速添加:</span>
+            {columns.slice(0, 4).map(col => (
+              <button
+                key={col}
+                onClick={() => {
+                  setFilterRules(rules => {
+                    const empty = rules.findIndex(rule => !rule.column && !rule.value);
+                    return empty < 0
+                      ? [...rules, { id: crypto.randomUUID(), column: col, operator: '=', value: '', conjunction: 'AND' }]
+                      : rules.map((rule, i) => i === empty ? { ...rule, column: col } : rule);
+                  });
+                }}
+                title={col}
+                className="min-h-6 px-2 py-1 text-2xs rounded border border-dashed border-monokai-border/60 hover:border-monokai-yellow/50 hover:text-monokai-yellow hover:bg-monokai-yellow/10 text-monokai-comment transition-colors font-mono"
+              >
+                + {col}
+              </button>
+            ))}
+          </div>
 
-            {/* Filter Rules */}
-            <div className="px-5 py-4 space-y-3 max-h-[400px] overflow-y-auto custom-scrollbar">
-              {/* Quick Presets */}
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-2xs text-monokai-comment font-medium uppercase tracking-wide">快速添加:</span>
-                {columns.slice(0, 4).map(col => (
-                  <button
-                    key={col}
-                    onClick={() => {
-                      if (!filterRules.some(r => r.column === col)) {
-                        setFilterRules([...filterRules, {
-                          id: crypto.randomUUID(),
-                          column: col,
-                          operator: '=',
-                          value: '',
-                          conjunction: 'AND'
-                        }]);
-                      }
-                    }}
-                    className="px-2 py-1 text-2xs rounded border border-dashed border-monokai-border/60 hover:border-monokai-yellow/50 hover:text-monokai-yellow hover:bg-monokai-yellow/10 text-monokai-comment transition-colors font-mono"
-                  >
-                    + {col}
-                  </button>
-                ))}
-              </div>
+          {/* Filter Rules List */}
+          <div className="space-y-2">
+            {filterRules.map((rule, idx) => (
+              <div key={rule.id} role="group" aria-label={`条件 ${idx + 1}`} className="flex flex-wrap items-center gap-2 p-3 rounded-lg border border-monokai-border/60 bg-monokai-bg/50 hover:border-monokai-border transition-colors">
+                {/* Conjunction Toggle (for rules after first) */}
+                {idx > 0 && (
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      onClick={() => {
+                        setFilterRules(rules => rules.map((r, i) =>
+                          i === idx ? { ...r, conjunction: r.conjunction === 'AND' ? 'OR' : 'AND' } : r
+                        ));
+                      }}
+                      className={`px-2 py-1 text-2xs font-bold rounded border transition-colors cursor-pointer ${
+                        rule.conjunction === 'AND'
+                          ? 'bg-monokai-cyan/15 text-monokai-cyan border-monokai-cyan/40 hover:bg-monokai-cyan/25'
+                          : 'bg-monokai-yellow/15 text-monokai-yellow border-monokai-yellow/40 hover:bg-monokai-yellow/25'
+                      }`}
+                    >
+                      {rule.conjunction}
+                    </button>
+                  </div>
+                )}
 
-              {/* Filter Rules List */}
-              <div className="space-y-2">
-                {filterRules.map((rule, idx) => (
-                  <div key={rule.id} className="flex items-center gap-2 p-3 rounded-lg border border-monokai-border/60 bg-monokai-bg/50 hover:border-monokai-border transition-colors">
-                    {/* Conjunction Toggle (for rules after first) */}
-                    {idx > 0 && (
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          onClick={() => {
-                            setFilterRules(rules => rules.map((r, i) =>
-                              i === idx ? { ...r, conjunction: r.conjunction === 'AND' ? 'OR' : 'AND' } : r
-                            ));
+                {/* Column Selector */}
+                <select
+                  aria-label={`条件 ${idx + 1} 的列`} value={rule.column}
+                  onChange={e => {
+                    const val = e.target.value;
+                    setFilterRules(rules => rules.map((r, i) => i === idx ? { ...r, column: val } : r));
+                  }}
+                  className="w-36 min-w-0 max-sm:min-w-[72px] max-sm:flex-1 bg-monokai-surface border border-monokai-border/80 rounded-md px-2.5 py-1.5 text-xs text-monokai-cyan focus:outline-none focus:border-monokai-cyan/60 font-mono"
+                >
+                  <option value="">选择列...</option>
+                  {columns.map(c => <option key={c} value={c}>{c}</option>)}
+                </select>
+
+                {/* Operator Selector */}
+                <select
+                  aria-label={`条件 ${idx + 1} 的运算符`} value={rule.operator}
+                  onChange={e => {
+                    const val = e.target.value as FilterRule['operator'];
+                    setFilterRules(rules => rules.map((r, i) => i === idx ? { ...r, operator: val } : r));
+                  }}
+                  className="w-36 min-w-0 max-sm:min-w-[72px] max-sm:flex-1 bg-monokai-surface border border-monokai-border/80 rounded-md px-2.5 py-1.5 text-xs text-monokai-fg focus:outline-none focus:border-monokai-cyan/60 font-mono"
+                >
+                  <optgroup label="比较运算符">
+                    <option value="=">= 等于</option>
+                    <option value="!=">不等于</option>
+                    <option value=">">&gt; 大于</option>
+                    <option value=">=">&gt;= 大于等于</option>
+                    <option value="<">&lt; 小于</option>
+                    <option value="<=">&lt;= 小于等于</option>
+                  </optgroup>
+                  <optgroup label="模糊匹配">
+                    <option value="contains">包含</option>
+                    <option value="starts_with">开头是</option>
+                    <option value="ends_with">结尾是</option>
+                  </optgroup>
+                  <optgroup label="空值判断">
+                    <option value="is_null">为空</option>
+                    <option value="is_not_null">非空</option>
+                  </optgroup>
+                  <optgroup label="范围查询">
+                    <option value="in">在列表中</option>
+                    <option value="between">区间</option>
+                  </optgroup>
+                </select>
+
+                {/* Value Input */}
+                {rule.operator !== 'is_null' && rule.operator !== 'is_not_null' && (
+                  <div className="flex min-w-0 flex-1 max-sm:basis-[75%] items-center gap-1.5">
+                    {rule.operator === 'between' ? (
+                      <>
+                        <input
+                          type="text"
+                          aria-label={`条件 ${idx + 1} 的值`} value={rule.value}
+                          onChange={e => {
+                            const val = e.target.value;
+                            setFilterRules(rules => rules.map((r, i) => i === idx ? { ...r, value: val } : r));
                           }}
-                          className={`px-2 py-1 text-2xs font-bold rounded border transition-colors cursor-pointer ${
-                            rule.conjunction === 'AND'
-                              ? 'bg-monokai-cyan/15 text-monokai-cyan border-monokai-cyan/40 hover:bg-monokai-cyan/25'
-                              : 'bg-monokai-yellow/15 text-monokai-yellow border-monokai-yellow/40 hover:bg-monokai-yellow/25'
-                          }`}
-                        >
-                          {rule.conjunction}
-                        </button>
-                      </div>
-                    )}
-
-                    {/* Column Selector */}
-                    <select
-                      value={rule.column}
-                      onChange={e => {
-                        const val = e.target.value;
-                        setFilterRules(rules => rules.map((r, i) => i === idx ? { ...r, column: val } : r));
-                      }}
-                      className="w-36 bg-monokai-surface border border-monokai-border/80 rounded-md px-2.5 py-1.5 text-xs text-monokai-cyan focus:outline-none focus:border-monokai-cyan/60 font-mono"
-                    >
-                      <option value="">选择列...</option>
-                      {columns.map(c => <option key={c} value={c}>{c}</option>)}
-                    </select>
-
-                    {/* Operator Selector */}
-                    <select
-                      value={rule.operator}
-                      onChange={e => {
-                        const val = e.target.value as FilterRule['operator'];
-                        setFilterRules(rules => rules.map((r, i) => i === idx ? { ...r, operator: val } : r));
-                      }}
-                      className="w-36 bg-monokai-surface border border-monokai-border/80 rounded-md px-2.5 py-1.5 text-xs text-monokai-fg focus:outline-none focus:border-monokai-cyan/60 font-mono"
-                    >
-                      <optgroup label="比较运算符">
-                        <option value="=">= 等于</option>
-                        <option value="!=">不等于</option>
-                        <option value=">">&gt; 大于</option>
-                        <option value=">=">&gt;= 大于等于</option>
-                        <option value="<">&lt; 小于</option>
-                        <option value="<=">&lt;= 小于等于</option>
-                      </optgroup>
-                      <optgroup label="模糊匹配">
-                        <option value="contains">包含</option>
-                        <option value="starts_with">开头是</option>
-                        <option value="ends_with">结尾是</option>
-                      </optgroup>
-                      <optgroup label="空值判断">
-                        <option value="is_null">为空 NULL</option>
-                        <option value="is_not_null">非空 NOT NULL</option>
-                      </optgroup>
-                      <optgroup label="范围查询">
-                        <option value="in">在列表中 IN</option>
-                        <option value="between">区间 BETWEEN</option>
-                      </optgroup>
-                    </select>
-
-                    {/* Value Input */}
-                    {rule.operator !== 'is_null' && rule.operator !== 'is_not_null' && (
-                      <div className="flex-1 flex items-center gap-1.5">
-                        {rule.operator === 'between' ? (
-                          <>
-                            <input
-                              type="text"
-                              value={rule.value}
-                              onChange={e => {
-                                const val = e.target.value;
-                                setFilterRules(rules => rules.map((r, i) => i === idx ? { ...r, value: val } : r));
-                              }}
-                              placeholder="起始值"
-                              className="flex-1 min-w-[80px] bg-monokai-surface border border-monokai-border/80 rounded-md px-2.5 py-1.5 text-xs text-monokai-fg focus:outline-none focus:border-monokai-cyan/60 font-mono"
-                            />
-                            <span className="text-monokai-comment text-2xs">至</span>
-                            <input
-                              type="text"
-                              value={rule.value2 || ''}
-                              onChange={e => {
-                                const val = e.target.value;
-                                setFilterRules(rules => rules.map((r, i) => i === idx ? { ...r, value2: val } : r));
-                              }}
-                              placeholder="结束值"
-                              className="flex-1 min-w-[80px] bg-monokai-surface border border-monokai-border/80 rounded-md px-2.5 py-1.5 text-xs text-monokai-fg focus:outline-none focus:border-monokai-cyan/60 font-mono"
-                            />
-                          </>
-                        ) : rule.operator === 'in' ? (
-                          <input
-                            type="text"
-                            value={rule.value}
-                            onChange={e => {
-                              const val = e.target.value;
-                              setFilterRules(rules => rules.map((r, i) => i === idx ? { ...r, value: val } : r));
-                            }}
-                            placeholder="用逗号分隔, 如: a,b,c"
-                            className="flex-1 bg-monokai-surface border border-monokai-border/80 rounded-md px-2.5 py-1.5 text-xs text-monokai-fg focus:outline-none focus:border-monokai-cyan/60 font-mono"
-                          />
-                        ) : (
-                          <input
-                            type="text"
-                            value={rule.value}
-                            onChange={e => {
-                              const val = e.target.value;
-                              setFilterRules(rules => rules.map((r, i) => i === idx ? { ...r, value: val } : r));
-                            }}
-                            placeholder="输入值..."
-                            className="flex-1 bg-monokai-surface border border-monokai-border/80 rounded-md px-2.5 py-1.5 text-xs text-monokai-fg focus:outline-none focus:border-monokai-cyan/60 font-mono"
-                          />
-                        )}
-                      </div>
-                    )}
-
-                    {/* Delete Button */}
-                    {filterRules.length > 1 && (
-                      <button
-                        onClick={() => setFilterRules(rules => rules.filter((_, i) => i !== idx))}
-                        className="p-1.5 text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/10 rounded-md transition-colors shrink-0"
-                        title="删除条件"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                          placeholder="起始值"
+                          className="flex-1 min-w-0 bg-monokai-surface border border-monokai-border/80 rounded-md px-2.5 py-1.5 text-xs text-monokai-fg focus:outline-none focus:border-monokai-cyan/60 font-mono"
+                        />
+                        <span className="text-monokai-comment text-2xs shrink-0" title="包含起始值和结束值">至</span>
+                        <input
+                          type="text"
+                          aria-label={`条件 ${idx + 1} 的结束值`} value={rule.value2 || ''}
+                          onChange={e => {
+                            const val = e.target.value;
+                            setFilterRules(rules => rules.map((r, i) => i === idx ? { ...r, value2: val } : r));
+                          }}
+                          placeholder="结束值"
+                          className="flex-1 min-w-0 bg-monokai-surface border border-monokai-border/80 rounded-md px-2.5 py-1.5 text-xs text-monokai-fg focus:outline-none focus:border-monokai-cyan/60 font-mono"
+                        />
+                      </>
+                    ) : rule.operator === 'in' ? (
+                      <input
+                        type="text"
+                        aria-label={`条件 ${idx + 1} 的值`} value={rule.value}
+                        onChange={e => {
+                          const val = e.target.value;
+                          setFilterRules(rules => rules.map((r, i) => i === idx ? { ...r, value: val } : r));
+                        }}
+                        placeholder="用逗号分隔, 如: a,b,c"
+                        className="flex-1 min-w-0 bg-monokai-surface border border-monokai-border/80 rounded-md px-2.5 py-1.5 text-xs text-monokai-fg focus:outline-none focus:border-monokai-cyan/60 font-mono"
+                      />
+                    ) : (
+                      <input
+                        type="text"
+                        aria-label={`条件 ${idx + 1} 的值`} value={rule.value}
+                        onChange={e => {
+                          const val = e.target.value;
+                          setFilterRules(rules => rules.map((r, i) => i === idx ? { ...r, value: val } : r));
+                        }}
+                        placeholder="输入值..."
+                        className="flex-1 min-w-0 bg-monokai-surface border border-monokai-border/80 rounded-md px-2.5 py-1.5 text-xs text-monokai-fg focus:outline-none focus:border-monokai-cyan/60 font-mono"
+                      />
                     )}
                   </div>
-                ))}
-              </div>
+                )}
 
-              {/* Add Filter Rule Button */}
-              <button
-                onClick={() => {
-                  setFilterRules([...filterRules, {
-                    id: crypto.randomUUID(),
-                    column: '',
-                    operator: '=',
-                    value: '',
-                    conjunction: 'AND'
-                  }]);
-                }}
-                className="w-full py-2 rounded-lg border-2 border-dashed border-monokai-border/50 hover:border-monokai-cyan/50 hover:text-monokai-cyan hover:bg-monokai-cyan/5 text-monokai-comment text-xs font-medium transition-colors flex items-center justify-center gap-2"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                添加筛选条件
-              </button>
-
-              {/* SQL Preview */}
-              <div className="space-y-1.5 pt-2 border-t border-monokai-border/40">
-                <div className="flex items-center gap-2">
-                  <Code2 className="w-3.5 h-3.5 text-monokai-cyan" />
-                  <span className="text-2xs font-semibold uppercase tracking-wide text-monokai-comment">SQL 预览</span>
-                </div>
-                <pre className="p-3 rounded-lg bg-monokai-sidebar border border-monokai-border/60 font-mono text-meta text-monokai-green overflow-x-auto whitespace-pre leading-relaxed">
-                  {`SELECT * FROM (\n    ${activeTabSql?.replace(/;\s*$/, '').replace(/\n/g, '\n    ') || '原查询'}\n)\nWHERE ${filterRules.filter(r => r.column).map((r, idx) => {
-                    const prefix = idx === 0 ? '' : (r.conjunction === 'OR' ? '\n    OR ' : '\n    AND ');
-                    let clause = '';
-                    const col = r.column || 'column_name';
-                    switch (r.operator) {
-                      case 'is_null': clause = `${col} IS NULL`; break;
-                      case 'is_not_null': clause = `${col} IS NOT NULL`; break;
-                      case 'in': clause = `${col} IN (${r.value.split(',').map(v => `'${v.trim()}'`).join(', ')})`; break;
-                      case 'between': clause = `${col} BETWEEN ${r.value} AND ${r.value2 || r.value}`; break;
-                      case 'contains': clause = `${col} ILIKE '%${r.value}%'`; break;
-                      case 'starts_with': clause = `${col} ILIKE '${r.value}%'`; break;
-                      case 'ends_with': clause = `${col} ILIKE '%${r.value}'`; break;
-                      default: clause = `${col} ${r.operator} ${isNaN(Number(r.value)) ? `'${r.value}'` : r.value}`;
-                    }
-                    return prefix + clause;
-                  }).join('')};`}
-                </pre>
+                {/* Delete Button */}
+                {filterRules.length > 1 && (
+                  <button
+                    onClick={() => setFilterRules(rules => rules.filter((_, i) => i !== idx))}
+                    className="p-1.5 text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/10 rounded-md transition-colors shrink-0"
+                    aria-label={`删除条件 ${idx + 1}`} title="删除条件"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                {filterIssue(rule) && (rule.column || filterRules.length > 1 || rule.value) && (
+                  <span role="status" className="basis-full text-xs text-monokai-yellow">
+                    条件 {idx + 1} · {filterIssue(rule)}
+                  </span>
+                )}
               </div>
+            ))}
+          </div>
+
+          {/* Add Filter Rule Button */}
+          <button
+            onClick={() => {
+              setFilterRules([...filterRules, {
+                id: crypto.randomUUID(),
+                column: '',
+                operator: '=',
+                value: '',
+                conjunction: 'AND'
+              }]);
+            }}
+            className="w-full py-2 rounded-lg border-2 border-dashed border-monokai-border/50 hover:border-monokai-cyan/50 hover:text-monokai-cyan hover:bg-monokai-cyan/5 text-monokai-comment text-xs font-medium transition-colors flex items-center justify-center gap-2"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            添加筛选条件
+          </button>
+
+          {/* SQL Preview */}
+          <div className="space-y-1.5 pt-2 border-t border-monokai-border/40">
+            <div className="flex items-center gap-2">
+              <Code2 className="w-3.5 h-3.5 text-monokai-cyan" />
+              <span className="text-2xs font-semibold uppercase tracking-wide text-monokai-comment">SQL 预览</span>
             </div>
-
-            {/* Footer */}
-            <div className="flex items-center justify-between px-5 py-4 border-t border-monokai-border bg-gradient-to-b from-monokai-bg to-monokai-bg/80">
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => {
-                    setFilterRules([{ id: crypto.randomUUID(), column: '', operator: '=', value: '', conjunction: 'AND' }]);
-                    setSortRules([]);
-                    setSortColumn(null);
-                    setSortDirection(null);
-                  }}
-                  className="px-3 py-1.5 text-meta rounded-md border border-monokai-border/60 text-monokai-comment hover:text-monokai-fg hover:border-monokai-border transition-colors flex items-center gap-1.5"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  重置全部
-                </button>
-                <span className="text-2xs text-monokai-comment/70">
-                  {filterRules.filter(r => r.column && (r.operator === 'is_null' || r.operator === 'is_not_null' || r.value.trim() !== '')).length} 个有效条件
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <ActionButton variant="secondary" size="sm" onClick={() => setShowFilterModal(false)}>
-                  取消
-                </ActionButton>
-                <ActionButton variant="primary" size="sm" icon={Check} onClick={handleGeneratedFilterSql}>
-                  应用筛选
-                </ActionButton>
-              </div>
-            </div>
+            <pre className={`p-3 rounded-lg bg-monokai-sidebar border border-monokai-border/60 font-mono text-meta overflow-x-auto whitespace-pre-wrap break-all leading-relaxed ${filterSql ? 'text-monokai-green' : 'text-monokai-fg-muted'}`}>
+              {filterSql || (sourceSql ? '请补全所有条件，或删除不需要的条件' : '请先执行一条只读查询')}
+            </pre>
           </div>
         </div>
-      )}
+
+      </ModalShell>
 
       {/* 8. Group & Aggregate Modal */}
       <ModalShell
         open={showGroupModal}
         title="分组聚合操作"
-        description="Group & Aggregate · 基于当前查询结果生成 GROUP BY SQL，应用后写入编辑器并运行"
+        description="在新查询中运行分组 SQL"
         onClose={() => setShowGroupModal(false)}
         size="md"
         icon={Layers}
@@ -3923,7 +3826,7 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
               size="sm"
               icon={Layers}
               onClick={handleGeneratedGroupSql}
-              disabled={groupByCols.length === 0 || aggMetrics.length === 0}
+              disabled={!groupSqlPreview}
             >
               应用
             </ActionButton>
@@ -3944,14 +3847,14 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
               {groupByCols.map(col => (
                 <span
                   key={col}
-                  className="inline-flex items-center gap-1 h-7 pl-2.5 pr-1 rounded-md bg-gradient-to-b from-monokai-green/18 to-monokai-green/8 text-monokai-green border border-monokai-green/45 font-mono text-meta font-semibold tracking-tight shadow-[inset_0_0_0_1px_rgba(166,226,46,0.08)]"
+                  className="inline-flex min-w-0 max-w-full items-center gap-1 h-7 pl-2.5 pr-1 rounded-md bg-gradient-to-b from-monokai-green/18 to-monokai-green/8 text-monokai-green border border-monokai-green/45 font-mono text-meta font-semibold tracking-tight shadow-[inset_0_0_0_1px_rgba(166,226,46,0.08)]"
                 >
-                  {col}
+                  <span className="truncate" title={col}>{col}</span>
                   <button
                     type="button"
                     aria-label={`移除分组列 ${col}`}
                     onClick={() => setGroupByCols(cols => cols.filter(c => c !== col))}
-                    className="p-0.5 rounded text-monokai-green/80 hover:text-monokai-pink hover:bg-monokai-pink/15 cursor-pointer transition-colors"
+                    className="inline-grid place-items-center shrink-0 size-6 rounded text-monokai-green/80 hover:text-monokai-pink hover:bg-monokai-pink/15 cursor-pointer transition-colors"
                   >
                     <X className="w-3 h-3" />
                   </button>
@@ -3970,14 +3873,14 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                       type="button"
                       key={col}
                       onClick={() => setGroupByCols(cols => [...cols, col])}
-                      className="h-7 px-2.5 rounded-md border border-dashed border-monokai-border/80 bg-transparent text-monokai-comment hover:text-monokai-green hover:border-monokai-green/40 hover:bg-monokai-green/10 font-mono text-meta font-semibold tracking-tight cursor-pointer transition-all"
+                      title={col} className="h-7 max-w-full truncate px-2.5 rounded-md border border-dashed border-monokai-border/80 bg-transparent text-monokai-comment hover:text-monokai-green hover:border-monokai-green/40 hover:bg-monokai-green/10 font-mono text-meta font-semibold tracking-tight cursor-pointer transition-all"
                     >
                       + {col}
                     </button>
                   ));
                 }
                 return (
-                  <div className="relative min-w-[160px]">
+                  <div className="relative w-full min-w-0">
                     <select
                       aria-label="添加分组列"
                       defaultValue=""
@@ -4011,11 +3914,9 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                 size="sm"
                 icon={Plus}
                 onClick={() => {
-                  const nextCol = columns.find(c => !groupByCols.includes(c)) || columns[0] || 'amount';
-                  setAggMetrics(metrics => [
-                    ...metrics,
-                    { column: nextCol, aggregator: 'COUNT', alias: `${nextCol}_count` },
-                  ]);
+                  const nextCol = columns.find(c => !groupByCols.includes(c) && !aggMetrics.some(m => m.column === c))
+                    || grouping.column;
+                  if (nextCol) setAggMetrics(metrics => [...metrics, { column: nextCol, aggregator: 'COUNT' }]);
                 }}
               >
                 添加指标
@@ -4034,7 +3935,10 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                         value={metric.column}
                         onChange={e => {
                           const val = e.target.value;
-                          setAggMetrics(m => m.map((item, i) => i === idx ? { ...item, column: val } : item));
+                          setAggMetrics(m => m.map((item, i) => i === idx ? {
+                            ...item, column: val,
+                            aggregator: !grouping.numeric.has(val) && ['AVG', 'SUM'].includes(item.aggregator) ? 'COUNT' : item.aggregator,
+                          } : item));
                         }}
                         className={WORKBENCH_SELECT_CLASS}
                       >
@@ -4045,7 +3949,8 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                     <SegmentedTabs
                       aria-label={`聚合函数 ${idx + 1}`}
                       value={['SUM', 'COUNT', 'AVG', 'MIN', 'MAX'].includes(metric.aggregator) ? metric.aggregator as 'SUM' | 'COUNT' | 'AVG' | 'MIN' | 'MAX' : 'SUM'}
-                      items={[...AGG_FN_ITEMS]}
+                      items={AGG_FN_ITEMS.filter(item => grouping.numeric.has(metric.column) || !['SUM', 'AVG'].includes(item.value))}
+                      className="max-sm:[&_button]:px-1.5"
                       onChange={val => {
                         setAggMetrics(m => m.map((item, i) => i === idx ? { ...item, aggregator: val } : item));
                       }}
@@ -4059,7 +3964,7 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                           const val = e.target.value;
                           setAggMetrics(m => m.map((item, i) => i === idx ? { ...item, alias: val } : item));
                         }}
-                        placeholder="别名 alias"
+                        aria-label={`指标别名 ${idx + 1}`} placeholder={aliases[idx]}
                         sizeVariant="sm"
                         fontVariant="mono"
                       />
@@ -4088,6 +3993,7 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
               </span>
               <button
                 type="button"
+                disabled={!groupSqlPreview}
                 onClick={handleCopyGroupSqlPreview}
                 className="h-7 px-2 rounded-md border border-monokai-border/70 bg-monokai-bg/60 text-monokai-comment hover:text-monokai-cyan hover:border-monokai-cyan/40 text-meta font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
                 title="复制生成的 SQL 到剪贴板"
@@ -4097,10 +4003,11 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
                 复制
               </button>
             </div>
-            <div className="rounded-lg border border-monokai-border/80 bg-monokai-bg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
+            {groupIssue && <p role="status" className="text-xs text-monokai-yellow">{groupIssue}</p>}
+            <div className="rounded-lg border border-monokai-border/80 bg-monokai-bg overflow-hidden">
               <CodeMirror
                 value={groupSqlPreview}
-                theme={uiTheme === 'light' ? lightEditorTheme : monokai}
+                theme={uiTheme === 'light' ? lightEditorTheme : darkEditorTheme}
                 extensions={GROUP_SQL_PREVIEW_EXTENSIONS}
                 editable={false}
                 basicSetup={{
@@ -4121,32 +4028,48 @@ export const ResultSection: React.FC<ResultSectionProps> = ({
       <ModalShell
         open={showExportModal}
         title="导出数据"
-        description="CSV / JSON 导出已加载结果；Parquet 重新执行当前查询导出全部结果。文件名自动生成。"
-        onClose={() => setShowExportModal(false)}
+        description="选择格式，确认导出范围"
+        onClose={closeExport}
         size="md"
         icon={Download}
         footer={(
           <>
-            <ActionButton variant="secondary" size="sm" onClick={() => setShowExportModal(false)}>取消</ActionButton>
-            <ActionButton variant="warning" size="sm" icon={Download} disabled={!exportHandler || rawRows.length === 0} onClick={handleExecuteExport}>
-              导出 {exportFormat.toUpperCase()}
+            <ActionButton variant="secondary" size="sm" disabled={exporting} onClick={closeExport}>取消</ActionButton>
+            <ActionButton variant="primary" size="sm" icon={Download} loading={exporting}
+              disabled={loading || !exportHandler || !rawRows.length} onClick={handleExecuteExport}>
+              {exporting ? '正在导出…' : '导出 ' + exportFormat.toUpperCase()}
             </ActionButton>
           </>
         )}
       >
-        <div className="grid grid-cols-2 gap-2" role="group" aria-label="导出格式">
+        <div className="grid grid-cols-2 gap-2 max-sm:grid-cols-1" role="group" aria-label="导出格式">
           {([
-            { value: 'parquet', label: 'Parquet', available: Boolean(onExportParquet) },
-            { value: 'csv', label: 'CSV', available: Boolean(onExportCsv) },
-            { value: 'json', label: 'JSON', available: Boolean(onExportJson) },
-            { value: 'arrow', label: 'Arrow IPC', available: false },
-          ] as const).map(fmt => (
-            <ActionButton key={fmt.value} variant={exportFormat === fmt.value ? 'primary' : 'secondary'} disabled={!fmt.available} onClick={() => setExportFormat(fmt.value)}>
-              {fmt.label}{!fmt.available ? '（暂不可用）' : ''}
-            </ActionButton>
-          ))}
+            { value: 'csv', label: 'CSV', icon: FileSpreadsheet },
+            { value: 'json', label: 'JSON', icon: FileJson },
+            { value: 'parquet', label: 'Parquet', icon: FileArchive },
+            { value: 'arrow', label: 'Arrow IPC', icon: FileCode },
+          ] as const).map(fmt => {
+            const available = fmt.value !== 'arrow' && Boolean(exporters[fmt.value]);
+            return (
+              <ActionButton key={fmt.value} aria-pressed={exportFormat === fmt.value} icon={fmt.icon}
+                variant={exportFormat === fmt.value ? 'primary' : 'secondary'} disabled={exporting || !available}
+                onClick={() => {
+                  if (fmt.value !== 'arrow') setExportFormat(fmt.value);
+                  setExportError('');
+                }}>
+                {fmt.label}{!available ? '（暂不可用）' : ''}
+              </ActionButton>
+            );
+          })}
         </div>
-        <p className="mt-3 text-xs text-monokai-comment">已加载 {rawRows.length.toLocaleString()} 行 · {columns.length} 列</p>
+        <div className="mt-3 space-y-1 text-xs text-monokai-fg-muted" role="status">
+          <p className="tabular-nums">已加载 {rawRows.length.toLocaleString()} 行 · {columns.length} 列</p>
+          <p>{!rawRows.length ? '暂无可导出的结果' : exportFormat === 'parquet'
+            ? '重新执行生成当前结果的 SQL，导出全部返回行。数据变化可能导致结果不同。'
+            : '导出已加载的全部行，保留查询原始顺序，不受分页、搜索或表格排序影响。'}</p>
+          {!exporters.parquet && <p>Parquet 需要最新的单条只读查询结果。请运行查询并选择「当前查询结果」。</p>}
+        </div>
+        {exportError && <p role="alert" className="mt-2 break-words text-xs text-monokai-pink">导出失败，{exportError}</p>}
       </ModalShell>
 
     </div>

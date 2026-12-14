@@ -1,3 +1,4 @@
+import { ActionButton } from './ui/Workbench';
 import { useOverlayFocus } from './ui/useOverlayFocus';
 import { allocateImportTableNames, allocateExcelTableNames, cleanIdentifier } from '../services/importTableNames';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
@@ -202,7 +203,6 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
 
   // ── 弹窗与二次确认 ─────────────────────────────────────
   const [showHelpModal, setShowHelpModal] = useState(false);
-  const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [showSqlPreviewModal, setShowSqlPreviewModal] = useState(false);
   const [showRecentImportsModal, setShowRecentImportsModal] = useState(false);
   const [recentImportsList, setRecentImportsList] = useState<RecentImportItem[]>([]);
@@ -297,7 +297,6 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
     setPreviewRows([]);
     setShowAdvanced(false);
     setShowHelpModal(false);
-    setShowConfirmModal(false);
     setShowSqlPreviewModal(false);
     setShowRecentImportsModal(false);
     setCopiedSql(false);
@@ -311,23 +310,27 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
     onClose();
   };
 
+  const isImporting = lifecycleState === 'IMPORTING';
+  const requestClose = () => {
+    if (!isImporting) handleClose();
+  };
+
   const dialogRef = useRef<HTMLDivElement>(null);
+  const localSourceRef = useRef<HTMLButtonElement>(null);
   useOverlayFocus(isOpen, dialogRef, () => {
-        if (showHelpModal) {
-          setShowHelpModal(false);
-        } else if (showConfirmModal) {
-          setShowConfirmModal(false);
-        } else if (showSqlPreviewModal) {
-          setShowSqlPreviewModal(false);
-        } else if (showRecentImportsModal) {
-          setShowRecentImportsModal(false);
-        } else if (showTablePicker) {
-          setShowTablePicker(false);
-        } else if (editingColumnIdx !== null) {
-          setEditingColumnIdx(null);
-        } else {
-          handleClose();
-        }
+    if (showHelpModal) {
+      setShowHelpModal(false);
+    } else if (showSqlPreviewModal) {
+      setShowSqlPreviewModal(false);
+    } else if (showRecentImportsModal) {
+      setShowRecentImportsModal(false);
+    } else if (showTablePicker) {
+      setShowTablePicker(false);
+    } else if (editingColumnIdx !== null) {
+      setEditingColumnIdx(null);
+    } else {
+      requestClose();
+    }
   });
 
   // 支持键盘 Escape 快捷键平滑关闭与 Ctrl+B 侧边栏切换
@@ -343,7 +346,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, showHelpModal, showConfirmModal, showSqlPreviewModal, showRecentImportsModal, showTablePicker, editingColumnIdx]);
+  }, [isOpen, showHelpModal, showSqlPreviewModal, showRecentImportsModal, showTablePicker, editingColumnIdx]);
 
   // 点击空白区域自动收起字段类型下拉弹窗与已有表选择面板
   useEffect(() => {
@@ -713,6 +716,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
+      if (document.activeElement === e.currentTarget) localSourceRef.current?.focus();
       handleFileChange(e.target.files[0]);
     }
   };
@@ -855,7 +859,6 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
         toastService.show(
           `成功导入 ${results.length} 个工作表 (${totalRows.toLocaleString()} 行): ${createdTables.join(', ')}`, 'success', undefined, 12000, importActions?.(createdTables.map(table=>({catalog:importScope.catalog,schema,table})))
         );
-        setShowConfirmModal(false);
         handleClose();
       } catch (err: any) {
         console.error('Batch import execution error:', err);
@@ -915,7 +918,6 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
       toastService.show(
         `成功导入数据表 "${result.schema}.${result.tableName}" (${result.rowCount.toLocaleString()} 行)`, 'success', undefined, 12000, importActions?.([{catalog:importScope.catalog,schema:result.schema,table:result.tableName}])
       );
-      setShowConfirmModal(false);
       handleClose();
     } catch (err: any) {
       console.error('Import execution error:', err);
@@ -928,13 +930,19 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
     }
   };
 
-  const handleImportClick = () => {
+  const handleImportClick = async () => {
     if (lifecycleState !== 'READY') return;
     if (conflictStrategy === 'replace' && validationWarning) {
-      setShowConfirmModal(true);
-      return;
+      const accepted = await confirm({
+        title: '确认覆盖替换现有表？',
+        message: `${validationWarning}
+覆盖后，原有数据将被替换。`,
+        confirmText: '确认覆盖',
+        variant: 'danger',
+      });
+      if (!accepted) return;
     }
-    void executeImportPipeline();
+    await executeImportPipeline();
   };
 
   const displayColumns: ColumnMappingItem[] = columns;
@@ -1164,10 +1172,11 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
           </button>
           <button
             type="button"
-            onClick={handleClose}
+            onClick={requestClose}
+            disabled={isImporting}
             aria-label="关闭"
             title="关闭 (Esc)"
-            className="p-1 rounded-md text-monokai-comment hover:text-monokai-fg hover:bg-monokai-elevated transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-monokai-yellow"
+            className="p-1 rounded-md text-monokai-comment hover:text-monokai-fg hover:bg-monokai-elevated transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-monokai-yellow disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <X className="w-4 h-4" />
           </button>
@@ -1246,8 +1255,10 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
                 return (
                   <button
                     key={tab.id}
+                    ref={tab.id === 'local' ? localSourceRef : undefined}
                     type="button"
                     onClick={() => setMode(tab.id)}
+                    aria-pressed={active}
                     className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-meta transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-monokai-yellow ${
                       active
                         ? 'bg-monokai-sidebar text-monokai-yellow border border-monokai-yellow font-semibold shadow-xs'
@@ -1282,6 +1293,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
                       <button
                         type="button"
                         onClick={() => {
+                          localSourceRef.current?.focus();
                           setFile(null);
                           setMetadata(null);
                           setSheets([]);
@@ -1325,20 +1337,22 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
                     onDragOver={handleDragOver}
                     onDragLeave={handleDragLeave}
                     onDrop={handleDrop}
-                    className={`flex flex-col items-center justify-center p-6 rounded-lg border border-dashed transition-all cursor-pointer text-center ${
+                    className={`flex flex-col items-center justify-center p-6 rounded-lg border border-dashed transition-all cursor-pointer text-center focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-monokai-accent ${
                       isDragging
                         ? 'border-monokai-yellow bg-monokai-sidebar/70'
                         : 'border-monokai-border bg-monokai-surface hover:border-monokai-yellow/60 hover:bg-monokai-sidebar'
                     }`}
                   >
                     <UploadCloud className="w-7 h-7 text-monokai-comment mb-2 group-hover:text-monokai-yellow" />
-                    <span className="text-[11.5px] text-monokai-fg font-medium">点击或拖入真实业务文件</span>
-                    <span className="text-2xs text-monokai-comment mt-1 font-mono">
-                      支持 .csv, .parquet, .json, .xlsx, .tsv, .duckdb
+                    <span className="text-[11.5px] text-monokai-fg font-medium">选择文件或拖到此处</span>
+                    <span className="text-meta text-monokai-comment mt-1 font-mono" id="import-file-formats">
+                      CSV、Excel、JSON、Parquet、TSV、SQL、DuckDB
                     </span>
                     <input
                       type="file"
-                      className="hidden"
+                      className="sr-only"
+                      aria-label="选择本地文件"
+                      aria-describedby="import-file-formats"
                       onChange={handleFileInputChange}
                       accept=".sql,.csv,.tsv,.tab,.json,.jsonl,.parquet,.xlsx,.xls,.txt,.duckdb"
                     />
@@ -1357,6 +1371,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
                   <input
                     type="text"
                     value={url}
+                    aria-label="远程数据 URL"
                     onChange={e => handleUrlChange(e.target.value)}
                     placeholder="https://.../data.xlsx, .csv, .parquet 或 Google Sheets 导出链接"
                     className="w-full h-8 pl-8 pr-7 rounded bg-monokai-bg border border-monokai-border focus:border-monokai-yellow text-meta font-mono text-monokai-fg placeholder-monokai-comment outline-none transition-all"
@@ -1436,6 +1451,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
                 </div>
                 <textarea
                   value={text}
+                  aria-label="粘贴 CSV 或 TSV 文本"
                   onChange={e => handleTextChange(e.target.value)}
                   placeholder="在此直接粘贴 CSV 或 TSV 文本 (支持制表符自动推断)..."
                   rows={3}
@@ -1471,7 +1487,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
             {/* 格式单选 Pill 组 */}
             <div className="flex items-center justify-between gap-2">
               <span className="text-meta text-monokai-fg shrink-0">文件格式</span>
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center justify-end gap-1">
                 {FORMAT_OPTIONS.map(fmt => {
                   const active = parseOptions.format === fmt;
                   return (
@@ -2536,19 +2552,20 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
       {/* ── 底部状态与操作栏 ── */}
       <footer className="min-h-12 border-t border-monokai-border px-5 py-2 flex flex-wrap gap-2 items-center justify-between bg-monokai-surface shrink-0">
         {/* 左侧状态指示灯与文案 */}
-        <div className="flex items-center gap-2 text-meta">
+        <div role="status" aria-atomic="true" className="flex min-w-0 items-start gap-2 text-meta">
           <div
-            className={`w-2 h-2 rounded-full ${
+            aria-hidden="true"
+            className={`mt-1 size-2 shrink-0 rounded-full ${
               lifecycleState === 'READY' || lifecycleState === 'SUCCESS'
                 ? 'bg-monokai-accent'
                 : lifecycleState === 'PARSING' || lifecycleState === 'IMPORTING'
                 ? 'bg-monokai-yellow animate-spin'
-                : lifecycleState === 'PARSE_ERROR' || lifecycleState === 'VALIDATION_ERROR'
+                : lifecycleState === 'PARSE_ERROR' || lifecycleState === 'VALIDATION_ERROR' || lifecycleState === 'IMPORT_ERROR'
                 ? 'bg-monokai-pink'
                 : 'bg-monokai-border'
             }`}
           />
-          <span className="font-bold text-monokai-fg">
+          <span className="shrink-0 font-bold text-monokai-fg">
             {lifecycleState === 'READY'
               ? '就绪'
               : lifecycleState === 'PARSING'
@@ -2561,83 +2578,32 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
               ? '解析错误'
               : lifecycleState === 'VALIDATION_ERROR'
               ? '校验未通过'
+              : lifecycleState === 'IMPORT_ERROR'
+              ? '写入失败'
               : '待选择数据'}
           </span>
-          <span className="text-monokai-comment">{statusMessage}</span>
+          <span className="min-w-0 break-words text-monokai-comment">{statusMessage}</span>
         </div>
 
         {/* 右侧主副按钮 */}
         <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={handleClose}
-            disabled={lifecycleState === 'IMPORTING'}
-            className="h-7 px-3.5 rounded bg-monokai-bg hover:bg-monokai-elevated text-monokai-fg border border-monokai-border hover:border-monokai-border-strong text-meta font-medium cursor-pointer transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-monokai-yellow"
-          >
+          <ActionButton size="sm" onClick={requestClose} disabled={isImporting}>
             取消
-          </button>
-          <button
-            type="button"
-            onClick={handleImportClick}
+          </ActionButton>
+          <ActionButton
+            variant="primary"
+            size="sm"
+            icon={ArrowUp}
+            loading={isImporting}
+            onClick={() => void handleImportClick()}
             disabled={lifecycleState !== 'READY'}
-            className="h-7 flex items-center gap-1.5 px-4 rounded bg-monokai-yellow hover:brightness-110 active:scale-[0.98] text-monokai-bg text-meta font-bold transition-all shadow-sm cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-monokai-yellow/60"
           >
-            {lifecycleState === 'IMPORTING' ? (
-              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <ArrowUp className="w-3.5 h-3.5 stroke-[2.5]" />
-            )}
-            <span>
-              {sheets.length > 1
-                ? `批量导入选中的 ${sheets.filter(s => s.selected).length} 个工作表`
-                : '开始导入 Import'}
-            </span>
-          </button>
+            {sheets.length > 1
+              ? `批量导入选中的 ${sheets.filter(s => s.selected).length} 个工作表`
+              : '开始导入 Import'}
+          </ActionButton>
         </div>
       </footer>
-
-      {/* ── 二次确认覆盖弹窗 ── */}
-      {showConfirmModal && (
-        <div className="fixed inset-0 z-[1010] bg-black/75 flex items-center justify-center p-4 backdrop-blur-xs animate-fade-in">
-          <div className="w-full max-w-md bg-monokai-surface border border-monokai-pink/60 rounded-xl p-5 shadow-2xl space-y-4 font-sans">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-full bg-monokai-pink/15 border border-monokai-pink/30 flex items-center justify-center text-monokai-pink shrink-0">
-                <AlertTriangle className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-xs font-bold text-monokai-fg">确认覆盖替换现有表？</h3>
-                <p className="text-meta text-monokai-comment mt-0.5">目标数据表已存在且包含历史数据</p>
-              </div>
-            </div>
-
-            <div className="p-3 rounded bg-monokai-bg border border-monokai-border text-meta space-y-1.5">
-              <p className="text-monokai-fg">
-                目标表: <code className="text-monokai-yellow font-mono font-bold px-1 py-0.5 bg-monokai-surface border border-monokai-border rounded">{schema}.{tableName}</code>
-              </p>
-              <p className="text-monokai-comment leading-relaxed">
-                执行【覆盖替换 (Drop & Replace)】将先执行 <code className="text-monokai-pink font-mono px-1 py-0.2 rounded bg-monokai-pink/10 border border-monokai-pink/30">DROP TABLE</code>，原有所有行数据将被彻底重写并重新建表。此操作不可逆！
-              </p>
-            </div>
-
-            <div className="flex items-center justify-end gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={() => setShowConfirmModal(false)}
-                className="px-3.5 py-1.5 rounded bg-monokai-bg border border-monokai-border text-meta font-medium text-monokai-fg hover:border-monokai-border-strong cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-monokai-yellow"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                onClick={() => void executeImportPipeline()}
-                className="px-4 py-1.5 rounded bg-monokai-pink hover:brightness-110 text-meta font-bold text-white cursor-pointer shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-monokai-pink/60"
-              >
-                确认删除并重新建表
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* ── 使用帮助模态框 ── */}
       {showHelpModal && (

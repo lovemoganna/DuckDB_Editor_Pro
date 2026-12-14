@@ -9,6 +9,11 @@ export interface ScriptExecutionContext {
   baseOffset: number;
   connectionId?: string;
   signal?: AbortSignal;
+  inspectionSpan?: SourceSpan;
+  readOnly?: boolean;
+  onStatement?: (event: StatementExecutionEvent) => void;
+  validateScope?: () => boolean;
+  expectedScope?: { catalog: string; schema: string };
 }
 export type StatementExecutionStatus =
   "queued" | "running" | "success" | "failed" | "cancelled" | "skipped";
@@ -19,6 +24,8 @@ export interface StatementExecutionEvent {
   documentVersion: string;
   connectionId: string;
   statementId: string;
+  sql?: string;
+  label?: string;
   sourceSpan: SourceSpan;
   status: StatementExecutionStatus;
   durationMs?: number;
@@ -67,14 +74,16 @@ export async function executeSqlScript<T>(
   const statements = splitSqlScript(sql),
     documentSql = context?.documentSql ?? sql,
     base = context?.baseOffset ?? 0;
-  const fullStatements = splitSqlScript(documentSql),
+  const fullStatements = context?.inspectionSpan ? [] : (() => {
+    try { return splitSqlScript(documentSql); } catch { return []; }
+  })(),
     runId = `sql-run-${Date.now()}-${++runSequence}`;
   const version = hashSql(documentSql),
     connectionId = context?.connectionId || "writer";
   const cancellation = new AbortController();
   activeRuns.set(runId, cancellation);
   const cancelled = () =>
-    cancellation.signal.aborted || context?.signal?.aborted;
+    cancellation.signal.aborted || context?.signal?.aborted || context?.validateScope?.() === false;
   const mapped = statements.map((s) => {
     const start = s.sourceSpan.start + base,
       end = s.sourceSpan.end + base;
@@ -83,8 +92,8 @@ export async function executeSqlScript<T>(
     );
     return {
       ...s,
-      id: original?.id || s.id,
-      sourceSpan: sourceSpan(documentSql, start, end),
+      id: context?.inspectionSpan ? `cte:${context.inspectionSpan.start}` : original?.id || s.id,
+      sourceSpan: context?.inspectionSpan ?? sourceSpan(documentSql, start, end),
     };
   });
   const emit = (
@@ -99,12 +108,14 @@ export async function executeSqlScript<T>(
       documentVersion: version,
       connectionId,
       statementId: s.id,
+      sql: s.sql,
       sourceSpan: s.sourceSpan,
       status,
       ...extra,
     };
     onEvent?.(event);
-    for (const listener of listeners) {
+    context?.onStatement?.(event);
+    for (const listener of context?.inspectionSpan ? [] : listeners) {
       try {
         listener(event);
       } catch (error) {

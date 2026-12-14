@@ -35,6 +35,20 @@ const mockResult: QueryResult = {
 };
 
 describe('ResultSection (BRD index8.md & Target Mockup Flow)', () => {
+  it('keeps a failed export open and lets the user recover with the cached CSV', async () => {
+    const onExportCsv = vi.fn();
+    const onExportParquet = vi.fn().mockRejectedValue(new Error('文件写入失败'));
+    render(<ResultSection result={mockResult} loading={false} onExportCsv={onExportCsv} onExportParquet={onExportParquet} />);
+    fireEvent.click(screen.getByText('导出'));
+    fireEvent.click(screen.getByRole('button', { name: 'Parquet', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: '导出 PARQUET', exact: true }));
+    expect((await screen.findByRole('alert')).textContent).toContain('文件写入失败');
+    fireEvent.click(screen.getByRole('button', { name: 'CSV', exact: true }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '导出 CSV', exact: true }));
+    expect(onExportCsv).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
   it('exports through an available callback and disables unsupported formats without fake settings', () => {
     const onExportCsv = vi.fn();
     render(<ResultSection result={mockResult} loading={false} onExportCsv={onExportCsv} />);
@@ -71,7 +85,8 @@ describe('ResultSection (BRD index8.md & Target Mockup Flow)', () => {
 
     // Toolbar buttons
     expect(screen.getByText('筛选')).toBeTruthy();
-    expect(screen.getByText('排序')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '排序', exact: true })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^排序 order_id / })).toBeTruthy();
     expect(screen.getByText('分组')).toBeTruthy();
     expect(screen.getByText('透视')).toBeTruthy(); // promoted into SegmentedTabs
 
@@ -156,7 +171,7 @@ describe('ResultSection (BRD index8.md & Target Mockup Flow)', () => {
     expect(onApplyAggregateToSql).toHaveBeenCalled();
     const [sql] = onApplyAggregateToSql.mock.calls[0];
     expect(sql).toContain('GROUP BY');
-    expect(sql).toContain('SUM(amount)');
+    expect(sql).toContain('SUM("amount")');
   });
 
   it('switches to Explain Analyze subtab and displays empty state when no explain plan exists', () => {
@@ -223,6 +238,7 @@ describe('ResultSection (BRD index8.md & Target Mockup Flow)', () => {
 
     // Metric row count
     expect(screen.getByTestId('metric-rows').textContent).toBe('0');
+    expect(screen.getByRole('tab', { name: /数据\s*0/ })).toBeTruthy();
     expect(screen.getByTestId('metric-time').textContent).toBe('12');
 
     // Bulky empty state and shortcuts must NOT be rendered

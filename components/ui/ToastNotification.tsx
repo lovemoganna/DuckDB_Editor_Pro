@@ -207,7 +207,7 @@ export const ToastPortal: React.FC<{
 
   return (
     <div
-      className="fixed bottom-6 right-6 z-[9999] flex flex-col-reverse gap-2.5 pointer-events-none items-end"
+      className="toast-stack fixed bottom-6 right-6 z-[9999] flex flex-col-reverse gap-2.5 pointer-events-none items-end"
       aria-label="通知列表"
     >
       {toasts.length >= 3 && (

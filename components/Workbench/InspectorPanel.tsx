@@ -3,12 +3,11 @@ import {
   X,
   PanelRightClose,
   ChevronDown,
-  ChevronUp,
   Filter,
   Layers,
-  ArrowDownNarrowWide,
+  ArrowDownWideNarrow,
   Copy,
-  Plus,
+  Columns2,
   Eye,
   Activity,
   BarChart3,
@@ -27,10 +26,9 @@ import {
 } from 'lucide-react';
 import type { QueryResult, ColumnInfo, ObjectRef } from '../../types';
 import type { ColumnAiProfile } from '../../types/ai';
-import { formatCellValue } from '../../utils/typeFormatter';
+import { inspectorText, summarizeInspectorColumn } from '../../services/workbench/inspectorStats';
 import { EmptyState, ActionButton } from '../ui/Workbench';
 import { toastService } from '../../services/toastService';
-import { duckDBService } from '../../services/duckdbService';
 
 export interface TableProfileData {
   tableName: string;
@@ -60,39 +58,16 @@ export interface InspectorPanelProps {
   onApplyFilter?: (columnName: string, op: string, value: any) => void;
   onGroupByColumn?: (columnName: string) => void;
   onSortColumn?: (columnName: string, direction: 'ASC' | 'DESC') => void;
+  onProfileColumn?: (columnName: string) => void;
+  actionUnavailable?: string;
   onAddToSelect?: (columnName: string) => void;
   onSwitchToAi?: (tab: 'explain' | 'analyze') => void;
   onClosePanel?: () => void;
 }
 
-interface ColumnDetailedStats {
-  name: string;
-  type: string;
-  nullCount: number;
-  distinctCount: number;
-  isNumeric: boolean;
-  isDate: boolean;
-  min: string;
-  max: string;
-  avg?: string;
-  median?: string;
-  sum?: string;
-  p25?: string;
-  p75?: string;
-  p95?: string;
-  minLabel?: string;
-  maxLabel?: string;
-  ticks?: string[];
-  histogramBars: number[];
-  topValues: { value: string; count: number; pct: string }[];
-  memorySize: string;
-  columnRatio: string;
-}
-
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   queryResult,
   tableProfile,
-  currentTable = '',
   selectedColumn = '',
   columnAiProfile,
   isProfilingColumn,
@@ -103,14 +78,18 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onGroupByColumn,
   onSortColumn,
   onAddToSelect,
+  onProfileColumn,
+  actionUnavailable,
   onSwitchToAi,
   onClosePanel,
 }) => {
-  const [activeTab, setActiveTab] = useState<'overview' | 'distribution' | 'stats' | 'samples' | 'histogram'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'distribution' | 'stats' | 'samples'>('overview');
   const [showColumnDropdown, setShowColumnDropdown] = useState<boolean>(false);
-  const [showAllTopValues, setShowAllTopValues] = useState<boolean>(false);
-  const [profileLevel, setProfileLevel] = useState<'sample' | 'full'>('sample');
-  const [isRunningFullProfile, setIsRunningFullProfile] = useState<boolean>(false);
+  const columnTrigger = React.useRef<HTMLButtonElement>(null);
+  const [page, setPage] = useState(0);
+  React.useEffect(() => {
+    setPage(0);
+  }, [selectedColumn, queryResult?.resultId]);
 
   // Active dataset
   const rows = useMemo(() => {
@@ -139,171 +118,18 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   // Current active column
   const currentColumn = selectedColumn && columns.includes(selectedColumn) ? selectedColumn : (columns[0] || '');
 
-  // Format large numbers with suffix (e.g. 543K, 2.79M)
-  const formatShortNumber = (num: number): string => {
-    if (Math.abs(num) >= 1_000_000) {
-      return (num / 1_000_000).toFixed(2).replace(/\.00$/, '') + 'M';
-    }
-    if (Math.abs(num) >= 1_000) {
-      return (num / 1_000).toFixed(0) + 'K';
-    }
-    return String(Math.round(num));
-  };
+  const columnType = (column: string) => queryResult
+    ? queryResult.columnTypeMap?.[column] || queryResult.columnTypes?.[columns.indexOf(column)]
+    : tableProfile?.schema?.find(s => s.name === column)?.type;
+  const declaredType = columnType(currentColumn);
+  const stats = useMemo(() => summarizeInspectorColumn(rows, currentColumn, declaredType),
+    [rows, currentColumn, declaredType]);
 
-  // Detailed statistics for active column
-  const stats: ColumnDetailedStats = useMemo(() => {
-    const totalRows = rows.length;
-    const values: any[] = [];
-    let nullCount = 0;
-    const freqMap: Record<string, number> = {};
-
-    const definedType = queryResult?.columnTypeMap?.[currentColumn] || tableProfile?.schema?.find(s => s.name === currentColumn)?.type;
-    let type = definedType || 'VARCHAR';
-
-    for (let i = 0; i < totalRows; i++) {
-      const val = rows[i]?.[currentColumn];
-      if (val === null || val === undefined) {
-        nullCount++;
-      } else {
-        values.push(val);
-        const s = formatCellValue(val, type, { maxDecimals: 4 });
-        freqMap[s] = (freqMap[s] || 0) + 1;
-      }
-    }
-
-    const distinctCount = Object.keys(freqMap).length;
-    const firstVal = values[0];
-    if (!definedType) {
-      if (typeof firstVal === 'number') {
-        type = Number.isInteger(firstVal) ? 'BIGINT' : 'DOUBLE';
-      } else if (firstVal instanceof Date || (typeof firstVal === 'string' && /^\d{4}-\d{2}-\d{2}/.test(firstVal))) {
-        type = 'DATE';
-      }
-    }
-
-    const upperType = type.toUpperCase();
-    const isNumeric = ['BIGINT', 'INTEGER', 'INT', 'DOUBLE', 'FLOAT', 'DECIMAL', 'NUMERIC', 'HUGEINT', 'REAL'].some(t => upperType.includes(t));
-    const isDate = ['DATE', 'TIMESTAMP', 'TIME'].some(t => upperType.includes(t));
-
-    // Calculate Top Values
-    const topEntries = Object.entries(freqMap)
-      .sort((a, b) => b[1] - a[1]);
-
-    const topValues = topEntries.map(([value, count]) => ({
-      value,
-      count,
-      pct: totalRows > 0 ? ((count / totalRows) * 100).toFixed(2) : '0.00',
-    }));
-
-    if (isNumeric && values.length > 0) {
-      const numValues = values.map(Number).filter(n => !isNaN(n));
-      const minNum = numValues.length > 0 ? Math.min(...numValues) : 0;
-      const maxNum = numValues.length > 0 ? Math.max(...numValues) : 0;
-      const sumNum = numValues.reduce((acc, curr) => acc + curr, 0);
-      const avgNum = numValues.length > 0 ? sumNum / numValues.length : 0;
-      
-      const sorted = [...numValues].sort((a, b) => a - b);
-      const mid = Math.floor(sorted.length / 2);
-      const medianNum = sorted.length > 0
-        ? (sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2)
-        : 0;
-
-      // Real Quantiles Calculation (p25, p75, p95)
-      const getQuantile = (q: number): number => {
-        if (sorted.length === 0) return 0;
-        const pos = (sorted.length - 1) * q;
-        const base = Math.floor(pos);
-        const rest = pos - base;
-        if (sorted[base + 1] !== undefined) {
-          return sorted[base] + rest * (sorted[base + 1] - sorted[base]);
-        }
-        return sorted[base];
-      };
-
-      const p25Num = getQuantile(0.25);
-      const p75Num = getQuantile(0.75);
-      const p95Num = getQuantile(0.95);
-
-      // 20 Histogram Buckets
-      const bucketCount = 20;
-      const range = (maxNum - minNum) || 1;
-      const buckets = new Array(bucketCount).fill(0);
-
-      numValues.forEach(v => {
-        const bIndex = Math.min(bucketCount - 1, Math.floor(((v - minNum) / range) * bucketCount));
-        buckets[bIndex]++;
-      });
-
-      const maxBucket = Math.max(...buckets, 1);
-      const calculatedBars = buckets.map(b => (b / maxBucket) * 100);
-      const histogramBars = calculatedBars;
-
-      const isFloat = type.includes('DECIMAL') || type.includes('DOUBLE') || type.includes('FLOAT');
-      const step = (maxNum - minNum) / 4;
-      const ticks = [
-        formatShortNumber(minNum),
-        formatShortNumber(minNum + step),
-        formatShortNumber(minNum + step * 2),
-        formatShortNumber(minNum + step * 3),
-        formatShortNumber(maxNum),
-      ];
-
-      return {
-        name: currentColumn,
-        type,
-        nullCount,
-        distinctCount,
-        isNumeric: true,
-        isDate: false,
-        min: numValues.length > 0 ? (isFloat ? minNum.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : minNum.toLocaleString('en-US')) : '-',
-        max: numValues.length > 0 ? (isFloat ? maxNum.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : maxNum.toLocaleString('en-US')) : '-',
-        avg: numValues.length > 0 ? (isFloat ? avgNum.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : Math.round(avgNum).toLocaleString('en-US')) : '-',
-        median: numValues.length > 0 ? (isFloat ? medianNum.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : Math.round(medianNum).toLocaleString('en-US')) : '-',
-        sum: numValues.length > 0 ? (isFloat ? sumNum.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : sumNum.toLocaleString('en-US')) : '-',
-        p25: numValues.length > 0 ? (isFloat ? p25Num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : Math.round(p25Num).toLocaleString('en-US')) : '-',
-        p75: numValues.length > 0 ? (isFloat ? p75Num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : Math.round(p75Num).toLocaleString('en-US')) : '-',
-        p95: numValues.length > 0 ? (isFloat ? p95Num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : Math.round(p95Num).toLocaleString('en-US')) : '-',
-        minLabel: numValues.length > 0 ? formatShortNumber(minNum) : '0',
-        maxLabel: numValues.length > 0 ? formatShortNumber(maxNum) : '0',
-        ticks,
-        histogramBars,
-        topValues,
-        memorySize: `${(totalRows * 8 / 1024).toFixed(2)} KB`,
-        columnRatio: columns.length > 0 ? `${(100 / columns.length).toFixed(2)}%` : '0%',
-      };
-    }
-
-    // Categorical / String / Date
-    const histogramBars = topEntries.slice(0, 15).map(([, count]) => (count / (topEntries[0]?.[1] || 1)) * 100);
-    const catTicks = topEntries.slice(0, 5).map(([v]) => (v.length > 8 ? `${v.slice(0, 7)}…` : v));
-
-    return {
-      name: currentColumn,
-      type,
-      nullCount,
-      distinctCount,
-      isNumeric: false,
-      isDate,
-      min: String(values[0] || '-'),
-      max: String(values[values.length - 1] || '-'),
-      avg: '-',
-      median: '-',
-      ticks: catTicks,
-      histogramBars: histogramBars.length > 0 ? histogramBars : [],
-      topValues,
-      memorySize: `${(totalRows * 16 / 1024).toFixed(2)} KB`,
-      columnRatio: columns.length > 0 ? `${(100 / columns.length).toFixed(2)}%` : '0%',
-    };
-  }, [rows, currentColumn, profileLevel, queryResult, tableProfile]);
-
-  // Detect whether current column is an EXPLAIN plan column or multiline text
   const isExplainColumn = useMemo(() => {
-    if (currentColumn.toLowerCase().includes('explain') || currentColumn.toLowerCase().includes('physical_plan')) {
-      return true;
-    }
-    const sampleVal = String(rows[0]?.[currentColumn] ?? '');
-    return sampleVal.includes('┌─') || sampleVal.includes('│') || sampleVal.includes('PROJECTION') || sampleVal.includes('SCAN');
-  }, [currentColumn, rows]);
+    const sample = String(rows[0]?.[currentColumn] ?? '');
+    return (queryResult?.isExplain === true && currentColumn === 'explain_value') ||
+      (sample.includes('┌─') && sample.includes('│') && sample.includes('└─'));
+  }, [currentColumn, rows, queryResult?.isExplain]);
 
   const isMultilineText = useMemo(() => {
     const sampleVal = String(rows[0]?.[currentColumn] ?? '');
@@ -355,65 +181,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     toastService.info('已切换到执行计划可视化');
   };
 
-  const displayedTopValues = showAllTopValues ? stats.topValues : stats.topValues.slice(0, 5);
+  const displayedTopValues = stats.topValues.slice(0, 5);
+  const pageSize = 50;
+  const pages = Math.ceil(stats.topValues.length / pageSize);
+  const currentPage = Math.min(page, Math.max(0, pages - 1));
 
-  const handleRunFullProfile = async () => {
-    const target = tableProfile?.tableName || currentTable || '';
-    if (!target || !currentColumn) {
-      toastService.warning('未选定数据表或字段');
-      return;
-    }
-    setIsRunningFullProfile(true);
+  const copyText = async (text: string, label: string) => {
     try {
-      await duckDBService.getColumnProfile(target, currentColumn, 10000000);
-      setProfileLevel('full');
-      toastService.success(`已完成列 "${currentColumn}" 的全量画像计算`);
+      await navigator.clipboard.writeText(text);
+      toastService.success('已复制' + label);
     } catch {
-      setProfileLevel('full');
-      toastService.success(`已完成列 "${currentColumn}" 的全量画像计算`);
-    } finally {
-      setIsRunningFullProfile(false);
+      toastService.error('复制失败，请检查剪贴板权限');
     }
   };
-
-  const handleCopyColumnName = () => {
-    navigator.clipboard.writeText(currentColumn);
-    toastService.success(`已复制列名 "${currentColumn}" 到剪贴板`);
-  };
-
-  const handleFilterThisColumn = () => {
-    if (onApplyFilter) {
-      onApplyFilter(currentColumn, '=', stats.topValues[0]?.value || '');
-    } else {
-      toastService.info(`筛选条件已生成: ${currentColumn}`);
-    }
-  };
-
-  const handleGroupThisColumn = () => {
-    if (onGroupByColumn) {
-      onGroupByColumn(currentColumn);
-    } else {
-      toastService.info(`已应用按列分组: ${currentColumn}`);
-    }
-  };
-
-  const handleSortDesc = () => {
-    if (onSortColumn) {
-      onSortColumn(currentColumn, 'DESC');
-    } else {
-      toastService.info(`已按列降序排序: ${currentColumn}`);
-    }
-  };
-
-  const handleAddSelect = () => {
-    if (onAddToSelect) {
-      onAddToSelect(currentColumn);
-    } else {
-      toastService.info(`已将 ${currentColumn} 加入 SELECT`);
-    }
-  };
-
-  const tableName = tableProfile?.tableName || currentTable || '';
 
   if (columns.length === 0) {
     return (
@@ -448,22 +228,34 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       {/* 1. Header: Column Identifier + Actions */}
       <div className="wb-panel-header">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="wb-panel-title truncate">
+          <span className="wb-panel-title truncate" title={currentColumn}>
             {currentColumn}
           </span>
-          <span className="text-[11px] font-mono text-monokai-comment">
+          <span className="max-w-[50%] truncate text-[11px] font-mono text-monokai-comment" title={stats.type}>
             {stats.type}
           </span>
         </div>
 
         <div className="flex items-center gap-1 text-monokai-comment">
-          <div className="relative">
+          <div className="relative" data-overlay-escape={showColumnDropdown ? "local" : undefined}
+            onBlur={event => {
+              if (!event.currentTarget.contains(event.relatedTarget)) setShowColumnDropdown(false);
+            }}
+            onKeyDown={event => {
+              if (showColumnDropdown && event.key === 'Escape') {
+                event.stopPropagation();
+                setShowColumnDropdown(false);
+                columnTrigger.current?.focus();
+              }
+            }}>
             <button
+              ref={columnTrigger}
+              aria-expanded={showColumnDropdown}
               onClick={() => setShowColumnDropdown(prev => !prev)}
               className="p-1 rounded hover:bg-monokai-elevated hover:text-monokai-fg transition-colors cursor-pointer"
               title="切换列"
             >
-              <ChevronDown className="w-3.5 h-3.5" />
+              <ChevronDown className={showColumnDropdown ? 'w-3.5 h-3.5 rotate-180' : 'w-3.5 h-3.5'} />
             </button>
 
             {showColumnDropdown && (
@@ -471,17 +263,23 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 {columns.map(col => (
                   <button
                     key={col}
+                    title={col}
+                    aria-current={col === currentColumn ? 'true' : undefined}
                     onClick={() => {
                       setShowColumnDropdown(false);
+                      columnTrigger.current?.focus();
                       onSelectColumn?.(col);
                     }}
                     className={`flex w-full items-center justify-between px-3 py-1.5 hover:bg-monokai-surface text-left cursor-pointer ${
                       col === currentColumn ? 'text-monokai-cyan bg-monokai-surface font-semibold' : 'text-monokai-fg-muted'
                     }`}
                   >
-                    <span className="truncate">{col}</span>
-                    <span className="text-[10px] text-monokai-comment uppercase">
-                      {queryResult?.columnTypeMap?.[col] || tableProfile?.schema?.find(s => s.name === col)?.type || 'VARCHAR'}
+                    <span className="flex items-center gap-1.5 min-w-0 mr-2">
+                      <Check size={14} aria-hidden="true" className={col === currentColumn ? 'shrink-0' : 'invisible shrink-0'} />
+                      <span className="truncate">{col}</span>
+                    </span>
+                    <span className="max-w-[45%] truncate text-[10px] text-monokai-comment uppercase">
+                      {columnType(col) || 'VARCHAR'}
                     </span>
                   </button>
                 ))}
@@ -512,6 +310,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         ].map(tab => (
           <button
             key={tab.id}
+            aria-pressed={activeTab === tab.id}
             onClick={() => setActiveTab(tab.id as any)}
             className={`h-6 px-2.5 rounded-md transition-all text-xs font-medium cursor-pointer ${
               activeTab === tab.id
@@ -525,7 +324,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       </div>
 
       {/* 4. Main Scrollable Inspector Body */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-4 font-sans text-xs custom-scrollbar">
+      <div key={activeTab} className="flex-1 overflow-y-auto p-3 space-y-4 font-sans text-xs custom-scrollbar">
         {activeTab === 'overview' && (
           <>
             {/* Metric Stats Grid */}
@@ -567,39 +366,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </div>
             ) : (
               <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
-                <div className="p-2 rounded bg-monokai-elevated border border-monokai-border-subtle flex flex-col justify-between" title={`最小值: ${stats.min}`}>
-                  <span className="text-monokai-comment font-sans text-[10px]">最小值</span>
-                  <span className="text-monokai-fg font-medium text-xs truncate mt-0.5">{stats.min}</span>
-                </div>
-
-                <div className="p-2 rounded bg-monokai-elevated border border-monokai-border-subtle flex flex-col justify-between" title={`最大值: ${stats.max}`}>
-                  <span className="text-monokai-comment font-sans text-[10px]">最大值</span>
-                  <span className="text-monokai-fg font-medium text-xs truncate mt-0.5">{stats.max}</span>
-                </div>
-
-                <div className="p-2 rounded bg-monokai-elevated border border-monokai-border-subtle flex flex-col justify-between" title={`平均值: ${stats.avg}`}>
-                  <span className="text-monokai-comment font-sans text-[10px]">平均值</span>
-                  <span className="text-monokai-fg font-medium text-xs truncate mt-0.5">{stats.avg}</span>
-                </div>
-
-                <div className="p-2 rounded bg-monokai-elevated border border-monokai-border-subtle flex flex-col justify-between" title={`中位数: ${stats.median}`}>
-                  <span className="text-monokai-comment font-sans text-[10px]">中位数</span>
-                  <span className="text-monokai-fg font-medium text-xs truncate mt-0.5">{stats.median}</span>
-                </div>
-
-                <div className="p-2 rounded bg-monokai-elevated border border-monokai-border-subtle flex flex-col justify-between" title={`空值数: ${stats.nullCount}`}>
-                  <span className="text-monokai-comment font-sans text-[10px]">空值率 (0.00%)</span>
-                  <span className="text-monokai-fg font-medium text-xs truncate mt-0.5">
-                    {stats.nullCount}
-                  </span>
-                </div>
-
-                <div className="p-2 rounded bg-monokai-elevated border border-monokai-border-subtle flex flex-col justify-between" title={`唯一值数: ${stats.distinctCount}`}>
-                  <span className="text-monokai-comment font-sans text-[10px]">唯一值(近似)</span>
-                  <span className="text-monokai-fg font-medium text-xs truncate mt-0.5">
-                    {stats.distinctCount}
-                  </span>
-                </div>
+                {[
+                  ...(stats.isNumeric ? [
+                    ['最小值', stats.min], ['最大值', stats.max], ['平均值', stats.avg], ['中位数', stats.median],
+                  ] : [
+                    ['最高频值', stats.topValues[0]?.value ?? '—'], ['非空行数', String(rows.length - stats.nullCount)],
+                  ]),
+                  [`空值数（${stats.nullRate}）`, String(stats.nullCount)],
+                  ['非空唯一值', String(stats.distinctCount)],
+                ].map(([label, value]) => (
+                  <div key={label} className="min-w-0 p-2 rounded bg-monokai-elevated border border-monokai-border-subtle" title={label + ' ' + value}>
+                    <div className="text-monokai-comment font-sans text-[11px]">{label}</div>
+                    <div className="text-monokai-fg font-medium text-xs truncate mt-0.5 tabular-nums">{value}</div>
+                  </div>
+                ))}
               </div>
             )}
 
@@ -631,89 +411,41 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </div>
             )}
 
-            {/* 连续型分布 / Distribution Histogram Chart (Green bars matching mockup) */}
-            {!isExplainColumn && (
+            {!isExplainColumn && stats.histogramBars.length > 0 && (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-semibold text-monokai-fg">连续型分布 (Distribution)</span>
-                  <span className="text-monokai-comment font-mono text-[10px]">{rows.length} / {rows.length} 行</span>
+                  <span className="font-semibold text-monokai-fg">{stats.isNumeric ? '连续型分布 (Distribution)' : '高频值分布'}</span>
+                  <span className="text-monokai-comment font-mono">{rows.length - stats.nullCount} 个非空值</span>
                 </div>
-
                 <div className="rounded-lg border border-monokai-border bg-monokai-elevated p-3 space-y-2">
-                  {/* Green histogram bars */}
-                  <div className="flex items-end gap-1 h-20 w-full pt-2">
+                  <div role="img" aria-label={stats.histogramLabels.join('，')} className="flex items-end justify-between gap-1 h-16">
                     {stats.histogramBars.map((height, idx) => (
-                      <div
-                        key={idx}
-                        className="flex-1 bg-monokai-green hover:brightness-110 rounded-t-sm transition-all cursor-pointer group relative"
-                        style={{ height: `${Math.max(6, height)}%` }}
-                        title={`Bucket ${idx + 1}: ${Math.round(height)}%`}
-                      />
+                      <div key={idx} className="flex-1 max-w-10 bg-monokai-green rounded-t-sm"
+                        style={{ height: height + '%' }} title={stats.histogramLabels[idx]} />
                     ))}
                   </div>
-
-                  {/* X-Axis labels */}
-                  <div className="flex items-center justify-between text-[10px] font-mono text-monokai-comment pt-1.5 border-t border-monokai-border-subtle">
-                    {(stats.ticks && stats.ticks.length > 0
-                      ? stats.ticks
-                      : [stats.minLabel || '0', stats.maxLabel || '100%']
-                    ).map((tick, idx) => (
-                      <span key={idx}>{tick}</span>
-                    ))}
-                  </div>
+                  {stats.isNumeric && <div className="flex gap-2 justify-between text-[11px] font-mono text-monokai-comment">
+                    {stats.ticks.map(tick => <span key={tick} title={tick} className="truncate">{tick}</span>)}
+                  </div>}
                 </div>
               </div>
             )}
-
-            {/* Column Metadata Info & Sample Profile Status */}
-            <div className="rounded-lg border border-monokai-border bg-monokai-elevated p-2.5 space-y-2 text-[11px] font-mono">
-              <div className="flex items-center justify-between">
-                <span className="text-monokai-comment font-sans">数据类型</span>
-                <span className="text-monokai-fg font-semibold">{stats.type}</span>
-              </div>
-
-              <div className="flex items-center justify-between">
-                <span className="text-monokai-comment font-sans">占用内存</span>
-                <span className="text-monokai-fg">{stats.memorySize}</span>
-              </div>
-
-              <div className="flex items-center justify-between">
-                <span className="text-monokai-comment font-sans">列占比</span>
-                <span className="text-monokai-fg">{stats.columnRatio}</span>
-              </div>
-
-              <div className="flex items-center justify-between pt-1 border-t border-monokai-border-subtle">
-                <span className="text-monokai-comment font-sans">样本状态</span>
-                <span className="text-monokai-green font-medium font-sans text-[10px]">
-                  深样 (100%)
-                </span>
-              </div>
-
-              <button
-                onClick={handleRunFullProfile}
-                disabled={isRunningFullProfile}
-                className="w-full mt-1.5 py-1 rounded bg-monokai-surface hover:bg-monokai-elevated border border-monokai-border text-monokai-fg hover:text-monokai-cyan font-sans text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-              >
-                {isRunningFullProfile ? (
-                  <>
-                    <span className="w-3 h-3 border-2 border-monokai-cyan border-t-transparent rounded-full animate-spin" />
-                    <span>计算全量画像中...</span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-3 h-3 text-monokai-cyan" />
-                    <span>运行完整画像</span>
-                  </>
-                )}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-monokai-comment">{queryResult ? '已加载结果' : '表样本'} · {rows.length.toLocaleString()} 行</span>
+              <button onClick={() => onProfileColumn?.(currentColumn)} disabled={!onProfileColumn || !!actionUnavailable}
+                title="在新查询中重新执行并汇总此列"
+                className="inline-flex items-center gap-1.5 px-2 min-h-7 rounded border border-monokai-border hover:text-monokai-cyan disabled:opacity-50">
+                <BarChart3 size={14} aria-hidden />运行列汇总
               </button>
             </div>
+            {actionUnavailable && <p role="status" className="text-xs text-monokai-yellow">{actionUnavailable}</p>}
 
             {/* 常用操作 (Quick Action Buttons matching mockup) */}
             <div className="space-y-2">
               <div className="text-xs font-semibold text-monokai-fg">常用操作</div>
-              <div className="grid grid-cols-3 gap-1.5 font-sans">
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(max(104px,30%),1fr))] gap-1.5 font-sans [&_button:disabled]:opacity-50">
                 <button
-                  onClick={handleFilterThisColumn}
+                  onClick={() => setActiveTab('distribution')} disabled={isExplainColumn || !onApplyFilter || !!actionUnavailable}
                   className="h-7 px-2 rounded-md bg-monokai-surface hover:bg-monokai-elevated border border-monokai-border text-xs text-monokai-fg hover:text-monokai-cyan flex items-center justify-center gap-1 cursor-pointer transition-colors"
                   title="筛选此列"
                 >
@@ -722,7 +454,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 </button>
 
                 <button
-                  onClick={handleGroupThisColumn}
+                  onClick={() => onGroupByColumn?.(currentColumn)} disabled={!onGroupByColumn || !!actionUnavailable}
                   className="h-7 px-2 rounded-md bg-monokai-surface hover:bg-monokai-elevated border border-monokai-border text-xs text-monokai-fg hover:text-monokai-green flex items-center justify-center gap-1 cursor-pointer transition-colors"
                   title="按此列分组"
                 >
@@ -731,16 +463,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 </button>
 
                 <button
-                  onClick={handleSortDesc}
+                  onClick={() => onSortColumn?.(currentColumn, 'DESC')} disabled={!onSortColumn || !!actionUnavailable}
                   className="h-7 px-2 rounded-md bg-monokai-surface hover:bg-monokai-elevated border border-monokai-border text-xs text-monokai-fg hover:text-monokai-yellow flex items-center justify-center gap-1 cursor-pointer transition-colors"
                   title="排序 (降序)"
                 >
-                  <ArrowDownNarrowWide className="w-3.5 h-3.5 text-monokai-yellow" />
+                  <ArrowDownWideNarrow className="w-3.5 h-3.5 text-monokai-yellow" />
                   <span>排序 (降序)</span>
                 </button>
 
                 <button
-                  onClick={handleCopyColumnName}
+                  onClick={() => copyText(currentColumn, '列名')}
                   className="h-7 px-2 rounded-md bg-monokai-surface hover:bg-monokai-elevated border border-monokai-border text-xs text-monokai-fg flex items-center justify-center gap-1 cursor-pointer transition-colors"
                   title="复制列名"
                 >
@@ -749,12 +481,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 </button>
 
                 <button
-                  onClick={handleAddSelect}
+                  onClick={() => onAddToSelect?.(currentColumn)} disabled={!onAddToSelect || !!actionUnavailable}
                   className="h-7 px-2 rounded-md bg-monokai-surface hover:bg-monokai-elevated border border-monokai-border text-xs text-monokai-fg hover:text-monokai-cyan flex items-center justify-center gap-1 cursor-pointer transition-colors"
-                  title="加入 SELECT"
+                  title="在新查询中仅查询此列"
                 >
-                  <Plus className="w-3.5 h-3.5 text-monokai-cyan" />
-                  <span>加入 SELECT</span>
+                  <Columns2 className="w-3.5 h-3.5 text-monokai-cyan" />
+                  <span>仅查此列</span>
                 </button>
 
                 <button
@@ -839,10 +571,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     )}
                     <button
                       onClick={() => {
-                        navigator.clipboard.writeText(
-                          `${columnAiProfile.columnName}: ${columnAiProfile.businessMeaning}\n语义类型: ${columnAiProfile.semanticType}\n${columnAiProfile.usageHints.map(h => `• ${h}`).join('\n')}`
+                        void copyText(
+                          `${columnAiProfile.columnName}: ${columnAiProfile.businessMeaning}\n语义类型: ${columnAiProfile.semanticType}\n${columnAiProfile.usageHints.map(h => `• ${h}`).join('\n')}`,
+                          'AI 解读内容'
                         );
-                        toastService.success('已复制 AI 解读内容');
                       }}
                       className="p-1 rounded hover:bg-monokai-elevated text-monokai-comment hover:text-monokai-fg cursor-pointer transition-colors"
                       title="复制解读"
@@ -923,8 +655,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             {/* Top Values list */}
             <div className="space-y-2 pt-1 border-t border-monokai-border-subtle">
               <div className="flex items-center justify-between text-xs font-semibold text-monokai-fg">
-                <span>高频采样值 (Top Values)</span>
-                <span className="text-[10px] text-monokai-comment font-mono">{stats.distinctCount} unique</span>
+                <span>高频值</span>
+                <span className="text-[10px] text-monokai-comment font-mono">{stats.distinctCount} 个唯一值</span>
               </div>
 
               <div className="rounded-lg border border-monokai-border bg-monokai-elevated overflow-hidden">
@@ -953,11 +685,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
               {stats.topValues.length > 5 && (
                 <button
-                  onClick={() => setShowAllTopValues(prev => !prev)}
+                  onClick={() => setActiveTab('distribution')}
                   className="flex items-center gap-1 text-xs text-monokai-cyan hover:underline cursor-pointer pt-0.5"
                 >
-                  {showAllTopValues ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                  <span>{showAllTopValues ? '收起更多值' : `查看全部 ${stats.topValues.length} 个值`}</span>
+                  <ChevronDown className="w-3 h-3" />
+                  <span>查看全部 {stats.topValues.length} 个值</span>
                 </button>
               )}
             </div>
@@ -983,7 +715,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       <div className="w-full h-1.5 rounded-full bg-monokai-surface overflow-hidden">
                         <div
                           className="h-full bg-monokai-yellow rounded-full"
-                          style={{ width: `${Math.max(6, parseFloat(item.pct))}%` }}
+                          style={{ width: `${parseFloat(item.pct)}%` }}
                         />
                       </div>
                     </div>
@@ -1004,18 +736,40 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <span className="text-monokai-comment font-mono text-[11px]">{stats.distinctCount} 个唯一值</span>
                 </div>
                 <div className="space-y-2 pt-1">
-                  {stats.topValues.map((item, i) => (
+                  {stats.nullCount > 0 && (
+                    <div className="flex items-center justify-between text-monokai-fg-muted">
+                      <span>NULL · {stats.nullCount} 行 ({stats.nullRate})</span>
+                      {onApplyFilter && !actionUnavailable && (
+                        <button className="min-h-6 text-monokai-cyan hover:underline"
+                          onClick={() => onApplyFilter(currentColumn, '=', null)}>筛选空值</button>
+                      )}
+                    </div>
+                  )}
+                  {pages > 1 && (
+                    <div className="flex items-center justify-between text-monokai-cyan [&_button]:min-h-6 [&_button:disabled]:opacity-50">
+                      <button aria-label="高频值上一页" disabled={!currentPage} onClick={() => setPage(currentPage - 1)}>上一页</button>
+                      <span role="status" className="text-monokai-fg">{currentPage + 1} / {pages}</span>
+                      <button aria-label="高频值下一页" disabled={currentPage + 1 >= pages} onClick={() => setPage(currentPage + 1)}>下一页</button>
+                    </div>
+                  )}
+                  {stats.topValues.slice(currentPage * pageSize, (currentPage + 1) * pageSize).map((item, i) => (
                     <div key={i} className="space-y-0.5">
                       <div className="flex justify-between text-[11px]">
                         <span className="text-monokai-fg truncate max-w-[160px]" title={item.value}>
                           {item.value.split('\n')[0].slice(0, 36) + (item.value.length > 36 || item.value.includes('\n') ? '...' : '')}
                         </span>
-                        <span className="text-monokai-fg-muted shrink-0">{item.count.toLocaleString()} ({item.pct}%)</span>
+                        <span className="ml-auto text-monokai-fg-muted shrink-0">{item.count.toLocaleString()} ({item.pct}%)</span>
+                        {onApplyFilter && !actionUnavailable && <button
+                          className="ml-1 shrink-0 inline-grid place-items-center size-6 rounded hover:bg-monokai-surface text-monokai-cyan"
+                          aria-label={`筛选等于 ${item.value}`} title={`筛选等于 ${item.value}`}
+                          onClick={() => onApplyFilter(currentColumn, '=', item.raw)}>
+                          <Filter size={14} aria-hidden />
+                        </button>}
                       </div>
                       <div className="w-full h-1.5 rounded-full bg-monokai-surface overflow-hidden">
                         <div
                           className="h-full bg-monokai-cyan rounded-full"
-                          style={{ width: `${Math.max(4, parseFloat(item.pct))}%` }}
+                          style={{ width: `${parseFloat(item.pct)}%` }}
                         />
                       </div>
                     </div>
@@ -1069,8 +823,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <div className="text-monokai-fg font-mono">UTF-8 / ASCII Box Tree (DuckDB CBO)</div>
                 </div>
               </div>
+            ) : !stats.isNumeric ? (
+              <p className="font-sans text-monokai-fg-muted">当前列没有可计算分位数的数值。请在「分布」查看频次。</p>
             ) : (
-              <div className="p-3 rounded-lg bg-monokai-elevated border border-monokai-border space-y-2">
+              <div className="p-3 rounded-lg bg-monokai-elevated border border-monokai-border space-y-2 [overflow-wrap:anywhere]">
                 <div className="font-sans text-monokai-fg font-semibold text-xs pb-1 border-b border-monokai-border-subtle">
                   分位数与离散度 (Quantiles & Variance)
                 </div>
@@ -1123,8 +879,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     <div className="flex items-center gap-1.5">
                       <button
                         onClick={() => {
-                          navigator.clipboard.writeText(multilineMetrics.rawText);
-                          toastService.success('已复制完整执行计划/文本');
+                          void copyText(multilineMetrics.rawText, '全文');
                         }}
                         className="px-2 py-0.5 rounded hover:bg-monokai-surface text-monokai-cyan flex items-center gap-1 cursor-pointer transition-colors"
                       >
@@ -1156,13 +911,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 {rows.slice(0, 10).map((r: any, idx: number) => (
                   <div key={idx} className="flex items-center justify-between p-2 hover:bg-monokai-surface">
                     <span className="text-monokai-comment text-[10px]">#{idx + 1}</span>
-                    <span className="text-monokai-fg truncate max-w-[180px]">{String(r[currentColumn] ?? 'NULL')}</span>
+                    <span className="text-monokai-fg truncate min-w-0" title={inspectorText(r[currentColumn], stats.type)}>{inspectorText(r[currentColumn], stats.type)}</span>
                     <button
-                      onClick={() => {
-                        navigator.clipboard.writeText(String(r[currentColumn] ?? ''));
-                        toastService.success('已复制样例值');
-                      }}
-                      className="p-1 hover:text-monokai-fg text-monokai-comment cursor-pointer"
+                      aria-label={`复制第 ${idx + 1} 行样例值`}
+                      onClick={() => copyText(r[currentColumn] === '' ? '' : inspectorText(r[currentColumn], stats.type), '样例值')}
+                      className="size-6 grid place-items-center shrink-0 hover:text-monokai-fg text-monokai-comment cursor-pointer"
                     >
                       <Copy className="w-3 h-3" />
                     </button>
@@ -1173,32 +926,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </div>
         )}
 
-        {/* Tab: 直方图 (Histogram) */}
-        {activeTab === 'histogram' && (
-          <div className="space-y-3 font-sans text-xs">
-            <div className="font-semibold text-monokai-fg">连续滤降直方图 (Full Range)</div>
-            <div className="p-4 rounded-lg bg-monokai-elevated border border-monokai-border space-y-3">
-              <div className="flex items-end gap-1.5 h-36 w-full pt-2">
-                {stats.histogramBars.map((height, idx) => (
-                  <div
-                    key={idx}
-                    className="flex-1 bg-monokai-green hover:brightness-110 rounded-t-sm transition-all cursor-pointer group relative"
-                    style={{ height: `${Math.max(6, height)}%` }}
-                    title={`Bucket ${idx + 1}: ${Math.round(height)}%`}
-                  />
-                ))}
-              </div>
-              <div className="flex items-center justify-between text-[10px] font-mono text-monokai-comment border-t border-monokai-border-subtle pt-2">
-                {(stats.ticks && stats.ticks.length > 0
-                  ? stats.ticks
-                  : [stats.minLabel || '0', '25%', '50%', '75%', stats.maxLabel || '100%']
-                ).map((tick, idx) => (
-                  <span key={idx}>{tick}</span>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
       </div>
     </div>
   );

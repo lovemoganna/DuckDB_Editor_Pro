@@ -1,8 +1,9 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { useOntologyWorkspaceStore } from '../../../hooks/useOntologyWorkspaceStore';
 import { OntologyWorkspace } from '../OntologyWorkspace';
+import { duckDBService } from '../../../services/duckdbService';
 import {
   SchemaCatalogController,
   ShaclValidationController,
@@ -17,6 +18,8 @@ describe('Ontology Workspace MECE Loop Inspection & Render Verification', () => 
     store.setActiveMode('map');
     store.setFocusEntity('Product');
   });
+
+  afterEach(() => vi.restoreAllMocks());
 
   // ==========================================================================
   // LOOP 1: MAP Global Overview Rendering & Interaction
@@ -145,13 +148,19 @@ describe('Ontology Workspace MECE Loop Inspection & Render Verification', () => 
   // LOOP 7: MECE Backend Controllers & Closed-Loop Pipeline
   // ==========================================================================
   it('Loop 7: MECE Backend Controllers execute catalog sampling, SHACL check, reasoning, and serialization', async () => {
-    // 1. Schema Catalog
+    vi.spyOn(duckDBService, 'query').mockImplementation(async sql => {
+      if (sql.includes('information_schema.tables')) return [{ table_schema: 'main', table_name: 'products' }];
+      if (sql.includes('information_schema.columns')) return [{ column_name: 'id', data_type: 'INTEGER', is_nullable: 'NO' }];
+      if (sql.includes('COUNT(*)')) return [{ row_count: 2 }];
+      if (sql.includes('FROM "main"."products" LIMIT 5')) return [{ id: 1 }, { id: 2 }];
+      throw new Error(`Unconfigured catalog query: ${sql}`);
+    });
     const tables = await SchemaCatalogController.listPhysicalTables();
-    expect(Array.isArray(tables)).toBe(true);
-    if (tables.some((table) => `${table.schema}.${table.tableName}` === 'main.products')) {
-      const productSamples = await SchemaCatalogController.sampleTableRows('main.products', 5);
-      expect(productSamples.length).toBeLessThanOrEqual(5);
-    }
+    expect(tables).toEqual([{
+      schema: 'main', tableName: 'products', rowCount: 2, hasDrift: false,
+      columns: [{ name: 'id', type: 'INTEGER', nullable: false }],
+    }]);
+    await expect(SchemaCatalogController.sampleTableRows('main.products', 5)).resolves.toEqual([{ id: 1 }, { id: 2 }]);
 
     // 2. SHACL Validation
     const state = useOntologyWorkspaceStore.getState();

@@ -280,7 +280,8 @@ export default defineConfig({
   },
   resolve: {
     // The SQL dialect and its semantic decorations must read the same language state.
-    dedupe: ['@codemirror/language'],
+    // Arrow checks schema and batch constructors by identity across DuckDB and the editor.
+    dedupe: ['@codemirror/language', 'apache-arrow'],
     alias: {
       '@': path.resolve(__dirname, './'),
       '@Skills': path.resolve(__dirname, './Skills'),

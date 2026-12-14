@@ -1,9 +1,18 @@
+import { Prec } from '@codemirror/state';
+import { inspectionReadSet, planSqlInspections, statementAtCursor, statementsForEditor, type SqlInspection } from '../../services/workbench/sqlDebugger';
+import type { StatementExecutionEvent } from '../../services/dataflow/sqlScriptExecution';
+import { showSqlStage, sqlDebuggerExtension } from './sqlDebuggerExtension';
+import { moveMenuFocus } from './menuFocus';
+import { createPortal } from 'react-dom';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Play,
   Square,
   Sparkles,
-  AlignLeft,
+  Search,
+  ListTree,
+  GripHorizontal,
+  RotateCcw,
   Activity,
   Save,
   Plus,
@@ -31,15 +40,17 @@ import {
 } from 'lucide-react';
 import { ModalShell, ActionButton, FormInput } from '../ui/Workbench';
 import { downloadBlob } from '../../utils/sqlExporter';
-import CodeMirror, { type ReactCodeMirrorRef } from '@uiw/react-codemirror';
-import { monokai } from '@uiw/codemirror-theme-monokai';
-import { lightEditorTheme } from '../../themes/sqlEditorThemes';
+import type { ReactCodeMirrorRef } from '@uiw/react-codemirror';
+import { SqlTabEditor, type SqlEditorSessions } from './SqlTabEditor';
+import { isolateHistory } from '@codemirror/commands';
+import { closeSearchPanel, openSearchPanel, searchPanelOpen } from '@codemirror/search';
+import { darkEditorTheme, lightEditorTheme } from '../../themes/sqlEditorThemes';
 import { useUiTheme } from '../../services/uiTheme';
 import { EditorView, Decoration, keymap, type DecorationSet } from '@codemirror/view';
 import { StateField, StateEffect } from '@codemirror/state';
 import { duckDbLanguage } from '../../services/sql/duckdbDialect';
 import { useDuckDbVocabulary } from '../../hooks/useDuckDbVocabulary';
-import { autocompletion, moveCompletionSelection } from '@codemirror/autocomplete';
+import { acceptCompletion, autocompletion, closeCompletion, completionStatus, moveCompletionSelection } from '@codemirror/autocomplete';
 import { sqlAutocompleteTheme } from '../../themes/sqlAutocompleteTheme';
 import {
   createSqlCompletionSource,
@@ -56,6 +67,11 @@ import { DataFlowCanvas } from '../DataFlow/DataFlowCanvas';
 import { useWorkflowStore } from '../../services/dataflow/workflowStore';
 import { dbService } from '../../services/dbService';
 import { duckDBService } from '../../services/duckdbService';
+
+
+
+// Toolbar popovers should not reconcile up to 1,000 unchanged result rows.
+const MemoizedResultSection = React.memo(ResultSection);
 
 // ── CodeMirror State Effect & Field for DataFlow → Editor line highlight ──
 const setHighlightLines = StateEffect.define<{ from: number; to: number } | null>();
@@ -92,6 +108,7 @@ export interface SqlQueryTab {
 }
 
 interface SqlWorkspacePanelProps {
+  preparingQuery?: boolean;
   panelControls?: { left: React.ReactNode; right: React.ReactNode };
   tabs: SqlQueryTab[];
   activeTabId: string;
@@ -107,15 +124,22 @@ interface SqlWorkspacePanelProps {
   onRenameTab: (tabId: string, title: string) => void;
   onTabSaved?: (tabId: string, sql: string, catalog: string) => void;
   onExecuteQuery: (sql: string, explain?: boolean, isProfile?: boolean) => Promise<void>;
-  onExecuteSelection: (selectedSql?: string, baseOffset?: number) => Promise<void>;
+  onExecuteSelection: (selectedSql?: string, baseOffset?: number, document?: string, readOnly?: boolean) => Promise<void>;
+  onInspectSql?: (stage: SqlInspection, document: string) => Promise<void>;
+  debugStages?: StatementExecutionEvent[];
+  activeStage?: StatementExecutionEvent;
+  stageStale?: boolean;
+  stageSourceStale?: boolean;
+  stopping?: boolean;
+  onSelectDebugStage?: (id: string) => void;
   onStopQuery: () => void;
   isRunning: boolean;
   activeQueryResult: QueryResult | null;
   previousResult?: QueryResult | null;
   selectedColumn?: string | null;
-  onSelectColumn?: (colName: string) => void;
+  onSelectColumn?: (colName: string, source?: 'sort' | 'cell') => void;
   onExportCsv?: () => void;
-  onExportParquet?: () => void;
+  onExportParquet?: () => void | Promise<void>;
   onExportJson?: () => void;
   onCopyClipboard?: () => void;
   onViewPreviousResult?: () => void;
@@ -154,6 +178,13 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
   onTabSaved,
   onExecuteQuery,
   onExecuteSelection,
+  onInspectSql,
+  debugStages,
+  activeStage,
+  stageStale,
+  stageSourceStale,
+  stopping,
+  onSelectDebugStage,
   onStopQuery,
   isRunning,
   activeQueryResult,
@@ -174,10 +205,24 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
   onTriggerAiExplain,
   onTriggerAiAnalyze,
   panelControls,
+  preparingQuery,
   onCursorChange,
 }) => {
   const { confirm } = useConfirmDialog();
-  const editorRef = useRef<ReactCodeMirrorRef>(null);
+  const sessions = useMemo<SqlEditorSessions>(() => new Map(), [catalogContext?.catalog]);
+  useEffect(() => {
+    const openIds = new Set(tabs.map(tab => tab.id));
+    for (const id of sessions.keys()) if (!openIds.has(id)) sessions.delete(id);
+  }, [tabs, sessions]);
+  const [selectionSize, setSelectionSize] = useState(0);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [editorNotice, setEditorNotice] = useState('');
+  useEffect(() => {
+    if (!editorNotice) return;
+    const timer = window.setTimeout(() => setEditorNotice(''), 2400);
+    return () => window.clearTimeout(timer);
+  }, [editorNotice]);
+  useEffect(() => setEditorNotice(''), [activeTabId]);
   const activeTab = tabs.find(t => t.id === activeTabId) || tabs[0];
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState<string>('');
@@ -191,13 +236,13 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
     return (saved === 'canvas' || saved === 'split') ? saved : 'split';
   });
 
-  const handleToggleDataFlow = (active: boolean) => {
+  const handleToggleDataFlow = React.useCallback((active: boolean) => {
     if (onToggleDataFlow) {
       onToggleDataFlow(active);
     } else if (active && onSelectDataFlow) {
       onSelectDataFlow();
     }
-  };
+  }, [onToggleDataFlow, onSelectDataFlow]);
 
   const handleChangeLayoutMode = (mode: 'editor' | 'split' | 'canvas') => {
     if (mode === 'editor') {
@@ -218,6 +263,17 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
     return saved && Number.isFinite(parsed) ? Math.max(15, Math.min(85, parsed)) : 40;
   });
 
+  useEffect(() => {
+    const shortScreen = window.matchMedia?.('(max-width: 639px) and (max-height: 800px)');
+    if (!shortScreen) return;
+    const syncDefault = () => {
+      if (!localStorage.getItem('workbench_split_pct')) setEditorHeightPct(shortScreen.matches ? 30 : 40);
+    };
+    syncDefault();
+    shortScreen.addEventListener?.('change', syncDefault);
+    return () => shortScreen.removeEventListener?.('change', syncDefault);
+  }, []);
+
   // DataFlow ↔ Editor width split ratio in split mode (default 48%)
   const [dataFlowSplitPct, setDataFlowSplitPct] = useState<number>(() => {
     const saved = Number(localStorage.getItem('workbench_dataflow_split_pct'));
@@ -229,7 +285,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
   const [editorFontSize, setEditorFontSize] = useState<number>(() => {
     const saved = localStorage.getItem('workbench_editor_font_size');
     const parsed = Number(saved);
-    return saved && Number.isFinite(parsed) ? Math.max(10, Math.min(20, parsed)) : 13;
+    return saved && Number.isFinite(parsed) ? Math.max(10, Math.min(20, parsed)) : 10;
   });
 
   const [isDraggingDivider, setIsDraggingDivider] = useState<boolean>(false);
@@ -244,6 +300,66 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
     setOpenMenu(prev => (prev === menu ? null : menu));
   };
   const closeMenus = () => setOpenMenu(null);
+  const tabPrefix = React.useId();
+  const selectedTabRef = useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    const tab = selectedTabRef.current;
+    const strip = tab?.parentElement;
+    if (!tab || !strip) return;
+    const reveal = () => {
+      const bounds = strip.getBoundingClientRect();
+      const rect = tab.getBoundingClientRect();
+      if (rect.left < bounds.left || rect.width > bounds.width) strip.scrollLeft += rect.left - bounds.left;
+      else if (rect.right > bounds.right) strip.scrollLeft += rect.right - bounds.right;
+    };
+    reveal();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    observer.observe(tab);
+    return () => observer.disconnect();
+  }, [activeTabId]);
+
+  const popupRef = useRef<HTMLDivElement>(null);
+
+  React.useLayoutEffect(() => {
+    const popup = popupRef.current;
+    const anchor = popup?.parentElement;
+    const toolbar = anchor?.closest<HTMLElement>('[role="toolbar"]');
+    if (!openMenu || !popup || !anchor || !toolbar) return;
+    const trigger = anchor.querySelector<HTMLButtonElement>('button[aria-expanded="true"]');
+    // The available column changes with the side panels even without a window resize.
+    const position = () => {
+      const bounds = toolbar.getBoundingClientRect();
+      const rect = anchor.getBoundingClientRect();
+      const bottom = containerRef.current?.getBoundingClientRect().bottom ?? window.innerHeight;
+      popup.style.maxWidth = Math.max(0, bounds.width - 16) + 'px';
+      const width = popup.offsetWidth;
+      const left = openMenu === 'history' ? rect.right - width : rect.left;
+      popup.style.left = Math.max(bounds.left + 8, Math.min(left, bounds.right - width - 8)) - rect.left + 'px';
+      popup.style.maxHeight = Math.max(0, Math.min(420, bottom - rect.bottom - 14)) + 'px';
+    };
+    position();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(position);
+    observer?.observe(toolbar);
+    observer?.observe(anchor);
+    if (containerRef.current) observer?.observe(containerRef.current);
+    popup.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true });
+    const handleKeys = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        trigger?.focus();
+        closeMenus();
+        return;
+      }
+      if (openMenu === 'history' || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+      moveMenuFocus(popup, event);
+    };
+    popup.addEventListener('keydown', handleKeys);
+    return () => {
+      observer?.disconnect();
+      popup.removeEventListener('keydown', handleKeys);
+    };
+  }, [openMenu]);
 
   // ── Bidirectional DataFlow → Editor highlight ──
   // When the user clicks a node in the canvas, activeSqlRange changes.
@@ -293,15 +409,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
   }, [activeSqlRange]);
 
   // Extract selected SQL from CodeMirror
-  const getSelectedSql = (): string => {
-    const view = cmRef.current?.view;
-    if (!view) return '';
-    const selection = view.state.selection.main;
-    if (!selection.empty) {
-      return view.state.sliceDoc(selection.from, selection.to);
-    }
-    return '';
-  };
+
 
   // Align CodeMirror with design-token SQL editor font stack
   const uiTheme = useUiTheme(state => state.theme);
@@ -360,7 +468,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
   const dataFlowHighlightTheme = useMemo(() =>
     EditorView.theme({
       '.cm-dataflow-highlight': {
-        backgroundColor: 'rgba(102, 217, 239, 0.15) !important',
+        backgroundColor: 'rgba(102, 217, 239, 0.035) !important',
         outline: '1px solid rgba(102, 217, 239, 0.4)',
         borderRadius: '2px',
       },
@@ -385,6 +493,45 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
     return createSqlCompletionSource(() => schemaTree, vocabulary);
   }, [schemaTree, vocabulary]);
 
+  const executionCommands = useRef({ run: () => {}, all: () => {} });
+  const debugActions = useRef({ onExecuteSelection, onInspectSql, isRunning });
+  debugActions.current = { onExecuteSelection, onInspectSql, isRunning };
+  const debugExtension = useMemo(() => sqlDebuggerExtension(
+    (sql, offset, document) => {
+      if (!debugActions.current.isRunning) void debugActions.current.onExecuteSelection(sql, offset, document);
+    },
+    (stage, document) => {
+      if (!debugActions.current.isRunning) void debugActions.current.onInspectSql?.(stage, document);
+    },
+  ), []);
+  const failedSpan = activeStage?.status === 'failed' && !stageSourceStale ? activeStage.sourceSpan : undefined;
+  const relativeLine = Number(activeStage?.error?.match(/^LINE\s+(\d+):/im)?.[1]);
+  const errorLine = failedSpan && (relativeLine >= 1 && !activeStage?.statementId.startsWith('cte:') &&
+    failedSpan.startLine + relativeLine - 1 <= failedSpan.endLine
+    ? failedSpan.startLine + relativeLine - 1 : failedSpan.startLine);
+  const locateError = React.useCallback(() => {
+    const view = cmRef.current?.view;
+    if (!view || !errorLine || errorLine > view.state.doc.lines || stageSourceStale) return;
+    const line = view.state.doc.line(errorLine);
+    const anchor = Math.max(failedSpan?.start ?? 0, line.from + line.text.length - line.text.trimStart().length);
+    view.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: 'center' }) });
+    view.focus();
+  }, [errorLine, failedSpan, stageSourceStale]);
+
+  const showStage = React.useCallback((view: EditorView) => {
+    const error = activeStage?.status === 'failed';
+    view.dispatch({
+      effects: [
+        showSqlStage.of(activeStage && !stageSourceStale ? { span: activeStage.sourceSpan, error } : null),
+        ...(errorLine && errorLine <= view.state.doc.lines
+          ? [EditorView.scrollIntoView(view.state.doc.line(errorLine).from)] : []),
+      ],
+    });
+  }, [activeStage, stageSourceStale, errorLine]);
+  useEffect(() => {
+    if (cmRef.current?.view) showStage(cmRef.current.view);
+  }, [showStage]);
+
   // Combined CodeMirror 6 Extensions for SQL Editor with custom Autocomplete
   const editorExtensions = useMemo(() => {
     return [
@@ -392,10 +539,19 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
       EditorView.contentAttributes.of({ 'aria-label': 'SQL 查询编辑器' }),
       autocompletion({
         override: [sqlCompletionSource],
+        optionClass: option => option.detail === 'TABLE' || option.detail === 'KEYWORD' ||
+          option.detail === 'FUNC' || option.detail === 'TYPE' ? 'sql-kind-only' : '',
         defaultKeymap: true,
         activateOnTyping: true,
       }),
       // M-n / M-p (Alt-n / Alt-p): move autocomplete selection like Emacs
+      Prec.highest(keymap.of([
+        // Escape dismisses the foremost popup before CodeMirror simplifies selections.
+        { key: 'Escape', run: view => !completionStatus(view.state) && closeSearchPanel(view) },
+        { key: 'Tab', run: acceptCompletion },
+        { key: 'Mod-Enter', run: () => { executionCommands.current.run(); return true; } },
+        { key: 'Mod-Shift-Enter', run: () => { executionCommands.current.all(); return true; } },
+      ])),
       keymap.of([
         { key: 'Alt-n', run: moveCompletionSelection(true) },
         { key: 'Alt-p', run: moveCompletionSelection(false) },
@@ -404,17 +560,76 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
       editorThemeExtension,
       dataFlowHighlightTheme,
       highlightLineField,
+      debugExtension,
     ];
-  }, [vocabulary, sqlCompletionSource, editorThemeExtension, dataFlowHighlightTheme]);
+  }, [vocabulary, sqlCompletionSource, editorThemeExtension, dataFlowHighlightTheme, debugExtension]);
+
+  const editorDocument = () => cmRef.current?.view?.state.doc.toString() ?? activeTab?.sql ?? '';
+
+  const focusedSql = (document: string) => {
+    const ranges = cmRef.current?.view?.state.selection;
+    if (ranges && ranges.ranges.length > 1) return;
+    const selection = ranges?.main;
+    if (selection && !selection.empty) {
+      return { sql: document.slice(selection.from, selection.to), offset: selection.from };
+    }
+    const statement = statementAtCursor(document, selection?.head ?? 0);
+    return statement && { sql: statement.sql, offset: statement.sourceSpan.start };
+  };
 
   const handleRunSelection = () => {
-    const selected = getSelectedSql();
-    if (selected) {
-      onExecuteSelection(selected, cmRef.current?.view?.state.selection.main.from || 0);
-    } else {
-      toastService.info('未选中文本，已自动执行当前全文 (Ctrl+Enter)');
-      onExecuteQuery(activeTab?.sql || '');
+    if (isRunning) return;
+    if (cmRef.current?.view) closeCompletion(cmRef.current.view);
+    const document = editorDocument();
+    const target = focusedSql(document);
+    if ((cmRef.current?.view?.state.selection.ranges.length ?? 0) > 1) {
+      toastService.info('请保留一个光标或选区再运行');
+      return;
     }
+    if (target && !target.sql.trim()) {
+      toastService.info('选区只有空白，请选择 SQL 或取消选区');
+      return;
+    }
+    if (target) void onExecuteSelection(target.sql, target.offset, document);
+    else if (document.trim()) toastService.info('没有可执行的完整 SQL 语句，请检查编辑器内容');
+  };
+
+  const inspectPlan = (profile: boolean) => {
+    const target = focusedSql(editorDocument());
+    if (target?.sql.trim()) void onExecuteQuery(target.sql, true, profile);
+  };
+
+  const runAllSql = () => {
+    if (cmRef.current?.view) closeCompletion(cmRef.current.view);
+    const document = editorDocument();
+    if (!isRunning && document.trim()) void onExecuteSelection(document, 0, document);
+  };
+
+
+
+  const nextDebugStep = () => {
+    if (isRunning) return;
+    const document = editorDocument();
+    const completed = new Map(stageSourceStale ? [] : debugStages?.filter(stage => stage.status === 'success' && !stage.rolledBack).map(stage => [stage.statementId, stage.sql]));
+    const inspections = planSqlInspections(document);
+    for (const statement of statementsForEditor(document)) {
+      const nextInspection = inspections.find(stage =>
+        stage.span.start >= statement.sourceSpan.start && stage.span.end <= statement.sourceSpan.end
+        && stage.sql && !completed.has(stage.id));
+      if (nextInspection) {
+        void onInspectSql?.(nextInspection, document);
+        return;
+      }
+      if (completed.get(statement.id) === statement.sql) continue;
+      try { inspectionReadSet(statement.sql); }
+      catch {
+        toastService.info('此语句需要通过「运行」显式执行');
+        return;
+      }
+      void onExecuteSelection(statement.sql, statement.sourceSpan.start, document, true);
+      return;
+    }
+    toastService.info('当前脚本的可执行阶段已完成');
   };
 
   const [tabContextMenu, setTabContextMenu] = useState<{
@@ -430,42 +645,59 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
   const [isSavingAs, setIsSavingAs] = useState(false);
   const savingAsRef = useRef(false);
 
-  useEffect(() => {
-    if (!tabContextMenu) return;
-    const handlePointerDown = (e: PointerEvent) => {
-      if (tabContextMenuRef.current && !tabContextMenuRef.current.contains(e.target as Node)) {
+  const tabMenuTrigger = useRef<HTMLElement | null>(null);
+  const tabMenuId = React.useId();
+
+  React.useLayoutEffect(() => {
+    const menu = tabContextMenuRef.current;
+    if (!tabContextMenu || !menu) return;
+    const position = () => {
+      menu.style.left = Math.max(10, Math.min(tabContextMenu.x, window.innerWidth - menu.offsetWidth - 10)) + 'px';
+      menu.style.top = Math.max(10, Math.min(tabContextMenu.y, window.innerHeight - menu.offsetHeight - 10)) + 'px';
+    };
+    position();
+    menu.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true });
+    const dismissOutside = (event: Event) => {
+      if (!menu.contains(event.target as Node) && !tabMenuTrigger.current?.contains(event.target as Node)) {
         setTabContextMenu(null);
       }
     };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setTabContextMenu(null);
+    const handleKeys = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' || event.key === 'Tab') {
+        if (event.key === 'Escape') event.preventDefault();
+        tabMenuTrigger.current?.focus();
+        setTabContextMenu(null);
+      } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+        moveMenuFocus(menu, event);
+      }
     };
-    window.addEventListener('pointerdown', handlePointerDown);
-    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', position);
+    document.addEventListener('pointerdown', dismissOutside);
+    document.addEventListener('focusin', dismissOutside);
+    menu.addEventListener('keydown', handleKeys);
     return () => {
-      window.removeEventListener('pointerdown', handlePointerDown);
-      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', position);
+      document.removeEventListener('pointerdown', dismissOutside);
+      document.removeEventListener('focusin', dismissOutside);
+      menu.removeEventListener('keydown', handleKeys);
     };
   }, [tabContextMenu]);
-
-  const openTabContextMenuAt = (x: number, y: number, tab: SqlQueryTab) => {
-    const menuWidth = 230;
-    const menuHeight = 390;
-    const clampedX = Math.max(10, Math.min(x, window.innerWidth - menuWidth - 10));
-    const clampedY = Math.max(10, Math.min(y, window.innerHeight - menuHeight - 10));
-    setTabContextMenu({ tab, x: clampedX, y: clampedY });
-  };
 
   const handleTabContextMenu = (e: React.MouseEvent, tab: SqlQueryTab) => {
     e.preventDefault();
     e.stopPropagation();
-    openTabContextMenuAt(e.clientX, e.clientY, tab);
+    const trigger = document.getElementById(tabPrefix + tab.id);
+    tabMenuTrigger.current = trigger;
+    const rect = trigger?.getBoundingClientRect();
+    const fromKeyboard = !e.clientX && !e.clientY && rect;
+    setTabContextMenu({ tab, x: fromKeyboard ? rect.left : e.clientX, y: fromKeyboard ? rect.bottom : e.clientY });
   };
 
   const handleOpenTabMenuBtn = (e: React.MouseEvent, tab: SqlQueryTab) => {
     e.stopPropagation();
     const rect = e.currentTarget.getBoundingClientRect();
-    openTabContextMenuAt(rect.left, rect.bottom + 4, tab);
+    tabMenuTrigger.current = e.currentTarget as HTMLElement;
+    setTabContextMenu(current => current?.tab.id === tab.id ? null : { tab, x: rect.left, y: rect.bottom + 4 });
   };
 
   const handleOpenSaveAsModal = (tab: SqlQueryTab) => {
@@ -626,25 +858,28 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') closeMenus();
+      if (e.defaultPrevented || (e.target instanceof Element && e.target.closest('[role="dialog"]'))) return;
+      const inResults = e.target instanceof Element && e.target.closest('[data-sql-results]');
       // Ctrl/Cmd+S save
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 's') {
         e.preventDefault();
         void handleSaveQuery();
       }
       // Ctrl+Shift+F format
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+      if (!inResults && !(e.target instanceof Element && e.target.closest('.wb-search-host')) &&
+          (e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         handleFormatSql();
       }
       // Ctrl+E → Explain plan (export is Ctrl+Shift+E in ResultSection)
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'e') {
         e.preventDefault();
-        void onExecuteQuery(activeTab?.sql || '', true, false);
+        inspectPlan(false);
       }
       // Ctrl+Shift+A → EXPLAIN ANALYZE (深度剖析)
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
         e.preventDefault();
-        void onExecuteQuery(activeTab?.sql || '', true, true);
+        inspectPlan(true);
       }
       // Alt+D or Ctrl+Alt+D: toggle flowchart
       if (e.altKey && e.key.toLowerCase() === 'd') {
@@ -662,29 +897,76 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
   }, [activeTab, catalogContext?.catalog, isDataFlowActive, onExecuteQuery, onUpdateTabSql]);
 
   const handleFormatSql = () => {
-    if (!activeTab?.sql) return;
+    const view = cmRef.current?.view;
+    if (!view) return;
+    const { doc, selection } = view.state;
+    if (selection.ranges.length !== 1) {
+      toastService.info('请保留一个光标或选区再格式化');
+      return;
+    }
+    const { from, to, anchor, head, empty } = selection.main;
+    const source = empty ? doc.toString() : doc.sliceString(from, to);
+    if (!source.trim()) {
+      toastService.info(empty ? '编辑器为空，无可格式化内容' : '选区只有空白，未修改 SQL');
+      return;
+    }
     try {
-      const formatted = format(activeTab.sql, {
-        language: 'duckdb' as any,
+      const formatted = format(source, {
+        language: 'duckdb',
         keywordCase: 'upper',
         tabWidth: 4,
         linesBetweenQueries: 2,
       });
-      onUpdateTabSql(activeTab.id, formatted);
-      toastService.success('SQL 已格式化');
-    } catch {
-      try {
-        const formatted = format(activeTab.sql, {
-          language: 'sql',
-          keywordCase: 'upper',
-          tabWidth: 4,
-        });
-        onUpdateTabSql(activeTab.id, formatted);
-        toastService.success('SQL 已格式化');
-      } catch (e: any) {
-        toastService.error(`格式化失败: ${e.message}`);
+      const insert = empty ? formatted :
+        source.slice(0, source.length - source.trimStart().length) + formatted + source.slice(source.trimEnd().length);
+      if (insert === source) {
+        toastService.info('SQL 格式无需调整');
+        return;
       }
+      let next = { anchor: from, head: from + insert.length };
+      if (empty) {
+        // Keep Ctrl+Enter on the same statement even when formatting adds lines.
+        const current = statementAtCursor(source, head);
+        const target = current && statementsForEditor(insert).find(s => s.id === current.id);
+        const tokenIndex = current?.tokens.findIndex(token => token.end >= head) ?? -1;
+        const token = target?.tokens[tokenIndex];
+        const position = token && current
+          ? Math.min(token.end, token.start + Math.max(0, head - current.tokens[tokenIndex].start))
+          : target?.sourceSpan.end ?? Math.min(head, insert.length);
+        next = { anchor: position, head: position };
+      } else if (anchor > head) {
+        next = { anchor: next.head, head: next.anchor };
+      }
+      closeCompletion(view);
+      view.dispatch({
+        changes: { from: empty ? 0 : from, to: empty ? doc.length : to, insert },
+        selection: next, scrollIntoView: true,
+        annotations: isolateHistory.of('full'),
+      });
+      view.focus();
+      setEditorNotice(empty ? 'SQL 已格式化' : '已格式化选区');
+    } catch (error) {
+      toastService.error('格式化失败，已保留原文。' + String(error instanceof Error ? error.message : error));
     }
+  };
+
+  executionCommands.current = { run: handleRunSelection, all: runAllSql };
+
+  const restoreHistory = (sql: string, run = false) => {
+    const view = cmRef.current?.view;
+    if (!view || (run && isRunning)) return;
+    closeMenus();
+    closeCompletion(view);
+    const text = sql.replace(/\r\n?/g, '\n');
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: text },
+      selection: { anchor: 0 },
+      scrollIntoView: true,
+      annotations: isolateHistory.of('full'),
+    });
+    view.focus();
+    if (run) void onExecuteSelection(text, 0, text);
+    else setEditorNotice('已回填 · Ctrl+Z 撤销');
   };
 
   const handleCopySql = async () => {
@@ -743,6 +1025,11 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
       onRenameTab(editingTabId, editingTitle.trim());
     }
     setEditingTabId(null);
+  };
+
+  const resetSplit = () => {
+    setEditorHeightPct(50);
+    localStorage.setItem('workbench_split_pct', '50');
   };
 
   const handleDividerMouseDown = (e: React.MouseEvent) => {
@@ -841,6 +1128,15 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
   );
   const lineCount = (activeTab?.sql || '').split('\n').length;
   const charCount = (activeTab?.sql || '').length;
+  const reportCursor = (state: EditorView['state']) => {
+    const head = state.selection.main.head;
+    const line = state.doc.lineAt(head);
+    const selectedChars = state.selection.ranges.reduce((sum, range) => sum + range.to - range.from, 0);
+    setSelectionSize(selectedChars);
+    onCursorChange?.({ line: line.number, col: head - line.from + 1, selectedChars });
+    if (isDataFlowActive) useWorkflowStore.getState().syncCursorLine(line.number);
+  };
+
   const renderEditorAndResults = () => (
     <div className="flex-1 min-h-0 w-full flex flex-col overflow-hidden relative">
       {/* SQL Editor Area */}
@@ -848,40 +1144,38 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
         className="relative overflow-hidden bg-monokai-bg flex flex-col"
         style={{ height: `${editorHeightPct}%` }}
       >
-        <div className="flex-1 h-full overflow-hidden font-mono" style={{ fontFamily: 'var(--font-sql-editor)' }}>
-          <CodeMirror
+        <div className="flex-1 h-full overflow-hidden font-mono" style={{ fontFamily: 'var(--font-sql-editor)' }}
+          onKeyDownCapture={event => {
+            // Handle the documented shortcut before CodeMirror's Ctrl+F search binding.
+            if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey &&
+                event.key.toLowerCase() === 'f' && !event.nativeEvent.isComposing &&
+                event.target instanceof Element && event.target.closest('.cm-content')) {
+              event.preventDefault();
+              event.stopPropagation();
+              handleFormatSql();
+            }
+          }}>
+          {preparingQuery || !activeTab ? <div role="status" className="p-3 text-monokai-comment">正在准备查询…</div> : <SqlTabEditor
+            key={JSON.stringify([catalogContext?.catalog, activeTab.id])}
+            tabId={activeTab.id}
+            sessions={sessions}
             ref={cmRef}
+            onCreateEditor={(view, state) => {
+              setSearchOpen(searchPanelOpen(state));
+              reportCursor(state);
+              if (activeStage) showStage(view);
+            }}
             value={activeTab?.sql || ''}
             height="100%"
-            theme={uiTheme === 'light' ? lightEditorTheme : monokai}
+            theme={uiTheme === 'light' ? lightEditorTheme : darkEditorTheme}
             extensions={editorExtensions}
             onChange={(val) => onUpdateTabSql(activeTab.id, val)}
             onUpdate={(viewUpdate) => {
-              if (viewUpdate.selectionSet) {
-                const head = viewUpdate.state.selection.main.head;
-                const lineObj = viewUpdate.state.doc.lineAt(head);
-                const line = lineObj.number;
-                const col = head - lineObj.from + 1;
-                const sel = viewUpdate.state.selection.main;
-                const selectedChars = sel.empty ? 0 : Math.abs(sel.to - sel.from);
-                onCursorChange?.({ line, col, selectedChars });
-                if (isDataFlowActive) {
-                  useWorkflowStore.getState().syncCursorLine(line);
-                }
+              if (searchPanelOpen(viewUpdate.startState) !== searchPanelOpen(viewUpdate.state)) {
+                setSearchOpen(searchPanelOpen(viewUpdate.state));
               }
-            }}
-            onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                e.preventDefault();
-                if (e.shiftKey) {
-                  handleRunSelection();
-                } else {
-                  onExecuteQuery(activeTab?.sql || '');
-                  if (/\b(?:create|drop|alter|truncate|insert|vacuum)\b/i.test(activeTab?.sql || '')) {
-                    setTimeout(() => void sqlSchemaCache.refreshSchema(), 350);
-                  }
-                }
-              }
+              if (viewUpdate.docChanged) setEditorNotice('');
+              if (viewUpdate.selectionSet || viewUpdate.docChanged) reportCursor(viewUpdate.state);
             }}
             className="h-full font-mono custom-codemirror"
             style={{ fontSize: `${editorFontSize}px`, fontFamily: 'var(--font-sql-editor)' }}
@@ -891,76 +1185,26 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
               highlightSpecialChars: true,
               foldGutter: true,
               autocompletion: false,
+              searchKeymap: false,
               bracketMatching: true,
               closeBrackets: true,
             }}
-          />
+          />}
         </div>
       </div>
 
       {/* Resizable Divider Bar */}
       <div
-        onMouseDown={handleDividerMouseDown}
-        onDoubleClick={() => {
-          setEditorHeightPct(50);
-          localStorage.setItem('workbench_split_pct', '50');
-          toastService.info('已重置分屏为 50% / 50%');
-        }}
-        className={`group relative min-h-7 py-1 gap-1 flex-wrap whitespace-nowrap shrink-0 cursor-row-resize z-20 transition-all duration-300 flex items-center justify-between px-3.5 select-none font-sans border-y ${
-          isDraggingDivider
-            ? 'bg-gradient-to-r from-monokai-cyan/12 via-monokai-cyan/22 to-monokai-cyan/12 border-monokai-cyan/50 shadow-[inset_0_1px_0_rgba(102,217,239,0.25),inset_0_-1px_0_rgba(102,217,239,0.25),0_0_24px_-6px_rgba(102,217,239,0.35)]'
-            : 'bg-gradient-to-b from-monokai-sidebar/85 via-monokai-bg/65 to-monokai-sidebar/85 border-monokai-border/80 hover:from-monokai-cyan/6 hover:via-monokai-elevated/55 hover:to-monokai-cyan/6 hover:border-monokai-cyan/30'
-        }`}
+        onMouseDown={event => { if (!(event.target as Element).closest('button')) handleDividerMouseDown(event); }}
+        onDoubleClick={event => { if (!(event.target as Element).closest('button')) resetSplit(); }}
+        className={`flex items-center justify-between shrink-0 min-h-8 px-3 border-y border-monokai-border cursor-row-resize text-monokai-comment
+          ${isDraggingDivider ? 'bg-monokai-elevated' : 'bg-monokai-sidebar'}`}
         title="拖动调整比例，双击恢复 50/50 分屏"
-        role="separator"
-        tabIndex={0}
-        aria-label="调整 SQL 编辑器与结果区域高度"
-        aria-orientation="horizontal"
-        aria-valuemin={15}
-        aria-valuemax={85}
-        aria-valuenow={Math.round(editorHeightPct)}
-        aria-valuetext={`编辑器 ${Math.round(editorHeightPct)}%，结果 ${Math.round(100 - editorHeightPct)}%`}
-        onKeyDown={event => {
-          if (!['ArrowUp', 'ArrowDown', 'Home', 'End', 'Enter'].includes(event.key)) return;
-          event.preventDefault();
-          const next = event.key === 'Home' ? 15 : event.key === 'End' ? 85 : event.key === 'Enter' ? 50 : Math.max(15, Math.min(85, editorHeightPct + (event.key === 'ArrowDown' ? 5 : -5)));
-          setEditorHeightPct(next);
-          localStorage.setItem('workbench_split_pct', String(next));
-        }}
       >
-        <span className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-monokai-fg/15 to-transparent" />
-        <span className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-monokai-bg/80 to-transparent" />
-
-        <div className="flex items-center gap-2.5 text-[10px]">
-          <div className="flex items-center gap-1.5">
-            <span className={`relative w-1.5 h-1.5 rounded-full transition-all duration-300 ${
-              isDraggingDivider
-                ? 'bg-monokai-cyan shadow-[0_0_10px_rgba(102,217,239,0.95)] animate-pulse scale-125'
-                : 'bg-monokai-comment/45 group-hover:bg-monokai-cyan/85 group-hover:shadow-[0_0_8px_rgba(102,217,239,0.65)]'
-            }`} aria-hidden="true" />
-            <span className="text-[9px] uppercase tracking-[0.14em] text-monokai-comment/90 font-bold transition-colors group-hover:text-monokai-fg-muted">
-              分隔条
-            </span>
-          </div>
-
-          <div className="hidden lg:flex items-center gap-1.5 pl-2.5 ml-0.5 border-l border-monokai-border/60">
-            <div className="flex items-center gap-1 group/stat transition-all">
-              <span className="inline-flex items-center justify-center min-w-4 h-4 px-1 rounded bg-monokai-surface/70 text-[9px] text-monokai-comment/90 font-mono border border-monokai-border/45 font-bold group-hover/stat:text-monokai-cyan group-hover/stat:border-monokai-cyan/40 transition-colors">L</span>
-              <span className="tabular-nums font-bold text-monokai-fg-muted text-[10px] tracking-tight group-hover/stat:text-monokai-cyan transition-colors">{lineCount}</span>
-            </div>
-            <span className="text-monokai-comment/30 text-[9px]">·</span>
-            <div className="flex items-center gap-1 group/stat transition-all">
-              <span className="inline-flex items-center justify-center min-w-4 h-4 px-1 rounded bg-monokai-surface/70 text-[9px] text-monokai-comment/90 font-mono border border-monokai-border/45 font-bold group-hover/stat:text-monokai-cyan group-hover/stat:border-monokai-cyan/40 transition-colors">C</span>
-              <span className="tabular-nums font-bold text-monokai-fg-muted text-[10px] tracking-tight group-hover/stat:text-monokai-cyan transition-colors">{charCount}</span>
-            </div>
-          </div>
-
-          {isDraggingDivider && (
-            <span className="px-2 py-0.5 rounded-md bg-monokai-cyan/25 text-monokai-cyan font-bold text-[10px] tabular-nums animate-in fade-in zoom-in-95 duration-150 border border-monokai-cyan/50 shadow-[0_0_14px_-2px_rgba(102,217,239,0.55)] tracking-tight">
-              {Math.round(editorHeightPct)} <span className="opacity-55">/</span> {Math.round(100 - editorHeightPct)}
-            </span>
-          )}
-        </div>
+        <span className="hidden sm:block flex-1 text-[10px] tabular-nums truncate">
+          {lineCount} 行 · {charCount} 字符
+          <span role="status" className="ml-2 text-monokai-cyan">{editorNotice}</span>
+        </span>
 
         <div className="flex items-center gap-1">
           <button
@@ -970,41 +1214,33 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
               setEditorHeightPct(15);
               localStorage.setItem('workbench_split_pct', '15');
             }}
-            className="group/btn flex items-center gap-1.5 px-2.5 py-1 rounded-md text-monokai-comment/85 hover:text-monokai-cyan hover:bg-monokai-cyan/12 hover:border-monokai-cyan/45 hover:shadow-[0_0_0_1px_rgba(102,217,239,0.12)] transition-all duration-200 text-[10px] cursor-pointer border border-transparent font-sans font-semibold tracking-tight"
+            className="flex items-center gap-1 px-2 min-h-6 rounded text-[10px] hover:text-monokai-fg hover:bg-monokai-elevated cursor-pointer"
             title="最大化结果集 (折叠代码区)"
           >
-            <ArrowDownToLine className="w-3 h-3 transition-all duration-200 group-hover/btn:text-monokai-cyan group-hover/btn:scale-110" />
+            <ArrowUpToLine size={14} />
             <span className="hidden sm:inline">最大化结果</span>
             <span className="sm:hidden">结果</span>
           </button>
 
           <div
-            className="flex items-center justify-center w-14 h-5 rounded-md transition-all duration-200 cursor-grab active:cursor-grabbing
-              bg-gradient-to-b from-monokai-bg/90 to-monokai-bg/60 border border-monokai-border/65
-              group-hover:border-monokai-cyan/55 group-hover:bg-gradient-to-b group-hover:from-monokai-cyan/15 group-hover:to-monokai-cyan/5
-              shadow-[inset_0_1px_0_rgba(255,255,255,0.05),inset_0_-1px_0_rgba(0,0,0,0.2)]"
-            aria-hidden="true"
+            className="flex items-center justify-center w-14 h-6 rounded hover:bg-monokai-elevated hover:text-monokai-fg cursor-row-resize"
+            role="separator"
+            tabIndex={0}
+            aria-label="调整 SQL 编辑器与结果区域高度"
+            aria-orientation="horizontal"
+            aria-valuemin={15}
+            aria-valuemax={85}
+            aria-valuenow={Math.round(editorHeightPct)}
+            aria-valuetext={`编辑器 ${Math.round(editorHeightPct)}%，结果 ${Math.round(100 - editorHeightPct)}%`}
+            onKeyDown={event => {
+              if (!['ArrowUp', 'ArrowDown', 'Home', 'End', 'Enter'].includes(event.key)) return;
+              event.preventDefault();
+              const next = event.key === 'Home' ? 15 : event.key === 'End' ? 85 : event.key === 'Enter' ? 50 : Math.max(15, Math.min(85, editorHeightPct + (event.key === 'ArrowDown' ? 5 : -5)));
+              setEditorHeightPct(next);
+              localStorage.setItem('workbench_split_pct', String(next));
+            }}
           >
-            <div className="flex flex-col gap-[3px] items-center">
-              <div className="flex gap-[2.5px]">
-                {[0,1,2].map(i => (
-                  <span
-                    key={`top-${i}`}
-                    className="w-[2.5px] h-[2.5px] rounded-full transition-all duration-200
-                      bg-monokai-comment/55 group-hover:bg-monokai-cyan/95 group-hover:shadow-[0_0_4px_rgba(102,217,239,0.7)]"
-                  />
-                ))}
-              </div>
-              <div className="flex gap-[2.5px]">
-                {[0,1,2].map(i => (
-                  <span
-                    key={`bottom-${i}`}
-                    className="w-[2.5px] h-[2.5px] rounded-full transition-all duration-200
-                      bg-monokai-comment/55 group-hover:bg-monokai-cyan/95 group-hover:shadow-[0_0_4px_rgba(102,217,239,0.7)]"
-                  />
-                ))}
-              </div>
-            </div>
+            <GripHorizontal size={18} aria-hidden="true" />
           </div>
 
           <button
@@ -1014,35 +1250,65 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
               setEditorHeightPct(85);
               localStorage.setItem('workbench_split_pct', '85');
             }}
-            className="group/btn flex items-center gap-1.5 px-2.5 py-1 rounded-md text-monokai-comment/85 hover:text-monokai-green hover:bg-monokai-green/12 hover:border-monokai-green/45 hover:shadow-[0_0_0_1px_rgba(166,226,46,0.12)] transition-all duration-200 text-[10px] cursor-pointer border border-transparent font-sans font-semibold tracking-tight"
+            className="flex items-center gap-1 px-2 min-h-6 rounded text-[10px] hover:text-monokai-fg hover:bg-monokai-elevated cursor-pointer"
             title="最大化编辑器 (折叠结果集)"
           >
-            <ArrowUpToLine className="w-3 h-3 transition-all duration-200 group-hover/btn:text-monokai-green group-hover/btn:scale-110" />
+            <ArrowDownToLine size={14} />
             <span className="hidden sm:inline">最大化代码</span>
             <span className="sm:hidden">代码</span>
           </button>
         </div>
 
-        <div className="flex items-center gap-2 text-monokai-comment/75 font-sans">
-          <div className="hidden sm:flex items-center gap-1.5">
-            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-monokai-bg/85 border border-monokai-border/75 text-[9px] font-mono text-monokai-fg-muted font-bold shadow-[inset_0_-1px_0_rgba(0,0,0,0.25)] tracking-tight">
-              双击
-            </span>
-            <span className="text-[10px] tracking-tight font-medium">重置</span>
-          </div>
-          <span className="hidden md:inline-flex items-center px-2 py-0.5 rounded-md bg-gradient-to-b from-monokai-surface/65 to-monokai-surface/40 border border-monokai-border/65 text-[10px] font-mono text-monokai-fg-muted font-bold tabular-nums tracking-tight shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
-            {Math.round(editorHeightPct)}<span className="text-monokai-comment/60 ml-0.5">%</span>
-          </span>
+        <div className="flex flex-1 justify-end items-center gap-2">
+          <span className="text-[10px] tabular-nums">{Math.round(editorHeightPct)}%</span>
+          <button type="button" onClick={resetSplit} title="恢复 50/50 分屏"
+            className="flex items-center justify-center min-w-6 min-h-6 gap-1 rounded hover:text-monokai-fg hover:bg-monokai-elevated text-[10px]">
+            <RotateCcw size={13} aria-hidden="true" /><span className="hidden sm:inline">重置</span>
+          </button>
         </div>
       </div>
 
       {/* Results Section */}
-      <div className="flex-1 min-h-0 overflow-hidden relative">
-        <ResultSection
+      <div className="flex flex-col flex-1 min-h-0 overflow-auto relative">
+        {(stopping || Boolean(debugStages?.length)) && (
+          <div className="flex shrink-0 max-h-[50%] overflow-auto flex-wrap items-center gap-2 border-b border-monokai-border px-2 py-1 text-xs">
+            {stopping && <span role="status">正在停止，等待当前语句结束</span>}
+            {!!debugStages?.length && (
+              <label className="flex items-center gap-2">
+                执行阶段
+                <select
+                  className="max-w-56 rounded border border-monokai-border bg-monokai-bg px-1"
+                  aria-label="执行阶段"
+                  value={activeStage?.statementId || ''}
+                  onChange={event => onSelectDebugStage?.(event.target.value)}
+                >
+                  <option value="">当前查询结果</option>
+                  {debugStages.map(stage => (
+                    <option key={stage.statementId} value={stage.statementId}>
+                      第 {stage.sourceSpan.startLine} 行 · {stage.label ? 'CTE ' + stage.label : 'SQL'} · {({
+                        queued: '排队', running: '执行中', success: '成功', failed: '失败', skipped: '跳过', cancelled: '已取消',
+                      })[stage.status]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {activeStage && (
+              <details className="max-w-full">
+                <summary className="cursor-pointer">实际执行的 SQL</summary>
+                <pre className="max-h-32 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] select-text">{activeStage.sql}</pre>
+              </details>
+            )}
+            {activeStage && (stageStale || (activeStage.rolledBack && activeStage.status === 'success')) && <span role="status" className="text-monokai-yellow">结果可能已失效</span>}
+          </div>
+        )}
+        <MemoizedResultSection
           result={activeQueryResult}
+          errorSourceLine={errorLine}
+          onLocateError={errorLine ? locateError : undefined}
           previousResult={previousResult}
           loading={isRunning}
-          isStale={activeQueryResult?.executedDocumentSql !== undefined ? activeQueryResult.executedDocumentSql !== activeTab?.sql : Boolean(activeQueryResult?.isStale)}
+          isStale={Boolean(activeQueryResult?.isStale || (activeQueryResult?.executedDocumentSql !== undefined && activeQueryResult.executedDocumentSql !== activeTab?.sql))}
           selectedColumn={selectedColumn}
           activeTabSql={activeTab?.sql}
           activeTabTitle={activeTab?.title}
@@ -1067,7 +1333,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
     <div ref={containerRef} className="flex h-full w-full flex-col bg-monokai-bg select-none text-monokai-fg font-sans">
       {/* 1. Tab Bar (Dedicated File & Query Tabs Layer) - Refined visual hierarchy */}
       <div
-        className="flex min-h-9 shrink-0 items-center justify-between gap-2 border-b border-monokai-border bg-gradient-to-b from-monokai-sidebar via-monokai-sidebar/95 to-monokai-bg/60 px-2 select-none z-30 relative"
+        className="flex min-h-9 shrink-0 items-center justify-between gap-2 max-sm:gap-0.5 border-b border-monokai-border bg-gradient-to-b from-monokai-sidebar via-monokai-sidebar/95 to-monokai-bg/60 px-2 select-none z-30 relative"
         onDoubleClick={(e) => {
           if (e.target === e.currentTarget) onAddTab();
         }}
@@ -1079,14 +1345,18 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
 
         {/* Left: Query Tabs with smooth horizontal scroll & active indicator */}
         <div
-          role="tablist"
-          aria-label="SQL 查询标签页"
-          className="flex items-center gap-1 overflow-x-auto scrollbar-hide min-w-0 flex-1 py-0.5"
+          data-query-strip
+          className="relative flex items-center gap-1 overflow-x-auto scrollbar-hide min-w-0 flex-1 py-0.5"
           onDoubleClick={(e) => {
             if (e.target === e.currentTarget) onAddTab();
           }}
           title="双击空白处新建查询"
         >
+          {/* Only tab titles belong to the tablist. The adjacent commands remain separate buttons. */}
+          <div role="tablist" aria-label="SQL 查询标签页" className="absolute inset-0"
+            aria-owns={tabs.filter(tab => tab.id !== editingTabId).map(tab => tabPrefix + tab.id).join(' ')}
+            onDoubleClick={() => onAddTab()}
+          />
           {tabs.map((tab, tabIndex) => {
             const isActive = tab.id === activeTabId;
             const isEditing = editingTabId === tab.id;
@@ -1094,8 +1364,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
             return (
               <div
                 key={tab.id}
-                role="tab"
-                aria-selected={isActive}
+                ref={isActive ? selectedTabRef : undefined}
                 onClick={() => onSelectTab(tab.id)}
                 onMouseDown={(e) => {
                   if (e.button === 1) {
@@ -1115,20 +1384,13 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                   if (!isEditing) handleStartRename(tab, e);
                 }}
                 onContextMenu={(e) => handleTabContextMenu(e, tab)}
-                className={`group relative flex items-center gap-1.5 h-7 px-2.5 cursor-pointer transition-all duration-200 text-xs font-mono select-none shrink-0 border-x border-t ${
+                className={`group relative flex items-center gap-1.5 h-7 px-2.5 max-sm:px-1 max-sm:gap-1 cursor-pointer transition-all duration-200 text-xs font-mono select-none shrink-0 border-x border-t ${
                   isActive
-                    ? 'bg-gradient-to-b from-monokai-bg via-monokai-bg to-monokai-elevated/60 text-monokai-fg font-semibold border-t-2 border-t-monokai-yellow border-x-monokai-border shadow-[0_-1px_4px_-1px_rgba(230,219,116,0.35),inset_0_1px_0_rgba(255,255,255,0.025)]'
+                    ? 'bg-monokai-bg text-monokai-fg font-semibold border-t-2 border-t-monokai-accent border-x-monokai-border'
                     : 'bg-gradient-to-b from-monokai-surface/20 to-monokai-surface/5 text-monokai-comment hover:bg-monokai-surface/50 hover:text-monokai-fg hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.02)] border-transparent border-b border-b-monokai-border/80 hover:border-monokai-border'
                 }`}
               >
-                {isActive ? (
-                  <span className="relative flex items-center justify-center w-1.5 h-1.5 shrink-0">
-                    <span className="absolute inset-0 bg-monokai-yellow/45 blur-[2px] rounded-full animate-pulse" />
-                    <span className="relative w-1.5 h-1.5 rounded-full bg-monokai-yellow" />
-                  </span>
-                ) : (
-                  <FileCode className="w-3.5 h-3.5 text-monokai-comment/55 shrink-0 group-hover:text-monokai-comment transition-colors" />
-                )}
+                <FileCode aria-hidden="true" className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-monokai-accent' : 'text-monokai-comment'}`} />
                 {isEditing ? (
                   <input
                     type="text"
@@ -1146,13 +1408,27 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                   />
                 ) : (
                   <>
-                    <span
-                      onDoubleClick={(e) => handleStartRename(tab, e)}
-                      className="truncate max-w-[150px]"
+                    <button
+                      type="button"
+                      role="tab"
+                      id={tabPrefix + tab.id}
+                      aria-selected={isActive}
+                      aria-description={tab.isDirty ? '未保存更改' : undefined}
+                      tabIndex={isActive ? 0 : -1}
+                      onKeyDown={event => {
+                        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+                        event.preventDefault();
+                        const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+                          : (tabIndex + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+                        const strip = event.currentTarget.closest('[data-query-strip]');
+                        strip?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+                        onSelectTab(tabs[next].id);
+                      }}
+                      className="truncate max-w-[150px] max-sm:max-w-[62px] min-h-6 min-w-6 cursor-pointer"
                       title={`${tab.title}\n• 左键切换\n• 双击重命名\n• 右键更多选项 (另存为/关闭等)\n• 中键快速关闭`}
                     >
                       {tab.title}
-                    </span>
+                    </button>
                     {tab.isDirty && (
                       <span className="w-1.5 h-1.5 rounded-full bg-monokai-yellow shrink-0" title="未保存更改" />
                     )}
@@ -1171,13 +1447,17 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                       e.stopPropagation();
                       handleOpenTabMenuBtn(e, tab);
                     }}
-                    className={`p-0.5 rounded transition-all cursor-pointer ${
+                    className={`flex items-center justify-center w-6 h-6 rounded transition-all cursor-pointer ${
                       isActive
                         ? 'opacity-100 hover:bg-monokai-surface text-monokai-comment hover:text-monokai-fg'
                         : 'opacity-70 hover:opacity-100 hover:bg-monokai-surface text-monokai-comment hover:text-monokai-fg'
                     }`}
                     title="标签选项 (另存为 / 关闭等)"
                     aria-label="标签选项"
+                    aria-haspopup="menu"
+                    aria-controls={tabContextMenu?.tab.id === tab.id ? tabMenuId : undefined}
+                    aria-expanded={tabContextMenu?.tab.id === tab.id}
+                    aria-description={tab.title}
                   >
                     <MoreVertical className="w-3 h-3" />
                   </button>
@@ -1189,13 +1469,14 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                       e.stopPropagation();
                       void handleAttemptCloseTab(tab, e);
                     }}
-                    className={`p-0.5 rounded transition-all cursor-pointer ${
+                    className={`flex items-center justify-center w-6 h-6 rounded transition-all cursor-pointer ${
                       isActive
                         ? 'opacity-100 hover:bg-monokai-pink/20 hover:text-monokai-pink text-monokai-comment'
                         : 'opacity-70 hover:opacity-100 hover:bg-monokai-pink/20 hover:text-monokai-pink text-monokai-comment'
                     }`}
                     title={tabs.length === 1 ? '关闭并重置查询 (中键快速关闭)' : '关闭标签页 (中键快速关闭)'}
                     aria-label="关闭标签页"
+                    aria-description={tab.title}
                   >
                     <X className="w-3 h-3" />
                   </button>
@@ -1204,18 +1485,18 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
             );
           })}
 
+        </div>
           {/* Plus tab button */}
           <button
             onClick={() => onAddTab()}
             title="新建查询标签页"
-            className="flex items-center justify-center w-6.5 h-6.5 rounded hover:bg-monokai-surface text-monokai-comment hover:text-monokai-yellow border border-transparent hover:border-monokai-border transition-colors ml-0.5 cursor-pointer shrink-0"
+            className="flex items-center justify-center w-6 h-6 rounded hover:bg-monokai-surface text-monokai-comment hover:text-monokai-yellow border border-transparent hover:border-monokai-border transition-colors ml-0.5 cursor-pointer shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
-        </div>
 
         {/* Right Tab Bar Utilities: Tab count */}
-        <div className="flex items-center gap-2 text-monokai-comment text-[11px] font-mono shrink-0 pl-2">
+        <div className="flex items-center gap-2 text-monokai-comment text-[11px] font-mono shrink-0 pl-2 max-sm:pl-0">
           <span className="max-sm:hidden">{tabs.length} 个查询</span>
           {panelControls?.right}
         </div>
@@ -1223,14 +1504,14 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
 
       {/* 2. Action Toolbar — Primary CTA left, utilities grouped, context right */}
       <div
-            className="flex min-h-9 flex-wrap py-1 shrink-0 items-center border-b border-monokai-border bg-monokai-surface/45 px-2 select-none z-20 font-sans overflow-hidden relative"
+            className="flex min-h-9 flex-wrap gap-y-1 py-1 shrink-0 items-center border-b border-monokai-border bg-monokai-surface/45 px-2 select-none z-30 font-sans relative"
             role="toolbar"
             aria-label="SQL 工作区工具栏"
           >
             <span className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-monokai-fg/6 to-transparent" />
 
             {/* LEFT: 执行 | 编辑 | 视图 */}
-            <div className="flex items-center min-w-0 flex-auto flex-wrap gap-y-1 gap-0">
+            <div className="flex items-center min-w-0 flex-auto flex-wrap gap-y-1 gap-0 max-sm:contents">
               {/* Zone A: 执行 */}
               <div role="group" aria-label="执行" className="flex items-center gap-1 shrink-0 pr-2">
                 <div ref={runMenuRef} className="relative flex items-center">
@@ -1241,18 +1522,18 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                   >
                     <button
                       type="button"
-                      onClick={() => onExecuteQuery(activeTab?.sql || '')}
+                      onClick={handleRunSelection}
                       disabled={isRunning}
                       className="flex items-center gap-1.5 h-7 pl-2.5 pr-2 bg-monokai-green hover:brightness-110 text-monokai-bg font-semibold text-xs tracking-tight transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed select-none"
-                      title="运行全文 (Ctrl+Enter)"
+                      title="运行选区或当前语句 (Ctrl+Enter)"
                     >
                       <Play className="w-3 h-3 fill-current" />
-                      <span>运行</span>
+                      <span>{selectionSize ? '运行选区' : '运行语句'}</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => toggleMenu('run')}
-                      className="flex items-center justify-center h-7 w-6 bg-monokai-green/90 hover:brightness-110 text-monokai-bg border-l border-monokai-bg/25 cursor-pointer select-none"
+                      className="flex items-center justify-center h-7 w-6 bg-monokai-green hover:brightness-110 text-monokai-bg border-l border-monokai-bg/25 cursor-pointer select-none"
                       title="更多执行选项"
                       aria-label="更多执行选项"
                       aria-expanded={openMenu === 'run'}
@@ -1264,9 +1545,9 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
 
                   {openMenu === 'run' && (
                     <div
-                      role="menu"
+                      ref={popupRef} role="menu"
                       aria-label="执行控制"
-                      className="absolute left-0 top-full mt-1.5 z-[120] w-[20rem] rounded-xl bg-monokai-elevated border border-monokai-border shadow-2xl p-1.5 animate-in fade-in zoom-in-95 duration-100 font-sans"
+                      className="absolute overflow-y-auto top-full mt-1.5 z-[120] w-[20rem] rounded-xl bg-monokai-elevated border border-monokai-border shadow-2xl p-1.5 animate-in fade-in zoom-in-95 duration-100 font-sans"
                     >
                       <div className="flex items-center justify-between px-2.5 py-1.5 mb-1 border-b border-monokai-border-subtle text-[11px]">
                         <span className="font-semibold text-monokai-fg flex items-center gap-1.5 font-mono">
@@ -1282,7 +1563,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                         type="button"
                         role="menuitem"
                         onClick={() => {
-                          onExecuteQuery(activeTab?.sql || '');
+                          runAllSql();
                           closeMenus();
                         }}
                         className="group flex w-full items-center gap-3 p-2 rounded-lg hover:bg-monokai-surface text-left cursor-pointer transition-colors"
@@ -1293,7 +1574,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                         <div className="flex flex-col min-w-0 flex-1">
                           <span className="text-xs font-medium text-monokai-fg flex items-center justify-between gap-2">
                             运行全文
-                            <kbd className="wb-kbd">Ctrl+Enter</kbd>
+                            <kbd className="wb-kbd">Ctrl+Shift+Enter</kbd>
                           </span>
                           <span className="text-[11px] text-monokai-comment">执行编辑器内全部 SQL</span>
                         </div>
@@ -1303,7 +1584,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                         type="button"
                         role="menuitem"
                         onClick={() => {
-                          handleRunSelection();
+                          nextDebugStep();
                           closeMenus();
                         }}
                         className="group flex w-full items-center gap-3 p-2 rounded-lg hover:bg-monokai-surface text-left cursor-pointer transition-colors"
@@ -1313,10 +1594,9 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                         </div>
                         <div className="flex flex-col min-w-0 flex-1">
                           <span className="text-xs font-medium text-monokai-fg flex items-center justify-between gap-2">
-                            运行选中
-                            <kbd className="wb-kbd">Ctrl+Shift+Enter</kbd>
+                            下一步
                           </span>
-                          <span className="text-[11px] text-monokai-comment">仅执行高亮选区；无选区则跑全文</span>
+                          <span className="text-[11px] text-monokai-comment">按脚本及 CTE 逻辑依赖检查阶段</span>
                         </div>
                       </button>
 
@@ -1326,7 +1606,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                         type="button"
                         role="menuitem"
                         onClick={() => {
-                          onExecuteQuery(activeTab?.sql || '', true, false);
+                          inspectPlan(false);
                           closeMenus();
                         }}
                         className="group flex w-full items-center gap-3 p-2 rounded-lg hover:bg-monokai-surface text-left cursor-pointer transition-colors"
@@ -1347,7 +1627,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                         type="button"
                         role="menuitem"
                         onClick={() => {
-                          onExecuteQuery(activeTab?.sql || '', true, true);
+                          inspectPlan(true);
                           closeMenus();
                         }}
                         className="group flex w-full items-center gap-3 p-2 rounded-lg hover:bg-monokai-surface text-left cursor-pointer transition-colors"
@@ -1370,13 +1650,13 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                 <button
                   type="button"
                   onClick={onStopQuery}
-                  disabled={!isRunning}
+                  disabled={!isRunning || stopping}
                   className={`relative flex items-center justify-center gap-1 h-7 w-7 rounded-md text-xs transition-all duration-150 select-none shrink-0 ${
                     isRunning
                       ? 'bg-monokai-pink text-monokai-bg hover:brightness-110 cursor-pointer active:scale-95 shadow-[0_0_10px_-2px_rgba(249,38,114,0.5)]'
                       : 'text-monokai-comment/35 cursor-not-allowed'
                   }`}
-                  title={isRunning ? '停止当前查询' : '无正在执行的查询'}
+                  title={isRunning ? '请求停止当前查询' : '无正在执行的查询'}
                   aria-label="停止"
                 >
                   <Square className={`w-3 h-3 ${isRunning ? 'fill-current' : ''}`} />
@@ -1391,13 +1671,29 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                 aria-label="编辑"
                 className="flex items-center h-7 mx-2 shrink-0 rounded-md border border-monokai-border/70 bg-monokai-bg/35 overflow-hidden"
               >
+                <button type="button" aria-label="查找与替换" title="查找与替换 (Ctrl+F)"
+                  aria-expanded={searchOpen} aria-keyshortcuts="Control+f Meta+f"
+                  disabled={preparingQuery || (isDataFlowActive && layoutMode === 'canvas')}
+                  className="grid h-full w-7 place-items-center text-monokai-comment hover:text-monokai-cyan hover:bg-monokai-cyan/10 aria-expanded:bg-monokai-cyan/10 aria-expanded:text-monokai-cyan"
+                  onClick={() => {
+                    const view = cmRef.current?.view;
+                    if (!view) return;
+                    if (searchPanelOpen(view.state)) {
+                      closeSearchPanel(view);
+                      view.focus();
+                    } else openSearchPanel(view);
+                  }}>
+                  <Search size={15} aria-hidden />
+                </button>
+                <div className="w-px h-3.5 bg-monokai-border/60" aria-hidden />
                 <button
                   type="button"
                   onClick={handleFormatSql}
                   className="group flex items-center gap-1 h-full px-2 text-monokai-comment hover:text-monokai-cyan hover:bg-monokai-cyan/10 text-xs font-medium transition-colors cursor-pointer select-none"
-                  title="智能格式化 SQL (Ctrl+Shift+F)"
+                  aria-label={selectionSize ? '格式化选区' : '格式化 SQL'}
+                  title={selectionSize ? '仅格式化选区 (Ctrl+Shift+F)' : '智能格式化 SQL (Ctrl+Shift+F)'}
                 >
-                  <AlignLeft className="w-3.5 h-3.5 shrink-0" />
+                  <ListTree className="w-3.5 h-3.5 shrink-0" />
                   <span className="hidden lg:inline">格式化</span>
                 </button>
 
@@ -1411,6 +1707,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                       ? 'text-monokai-green bg-monokai-green/10'
                       : 'text-monokai-comment hover:text-monokai-fg hover:bg-monokai-surface/80'
                   }`}
+                  aria-label={copiedSql ? '已复制当前 SQL' : '复制当前 SQL'}
                   title="复制当前 SQL 代码到剪贴板"
                 >
                   {copiedSql ? (
@@ -1433,9 +1730,9 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                   >
                     <Minus className="w-3 h-3" />
                   </button>
-                  <span className="min-w-[1.75rem] text-center text-[10px] font-mono tabular-nums text-monokai-fg-muted select-none">
+                  <output aria-label="编辑器字号" className="min-w-[1.75rem] text-center text-xs font-mono tabular-nums text-monokai-fg-muted select-none">
                     {editorFontSize}
-                  </span>
+                  </output>
                   <button
                     type="button"
                     onClick={() => handleAdjustFontSize(1)}
@@ -1541,9 +1838,9 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
 
                 {openMenu === 'flowchart' && !isDataFlowActive && (
                   <div
-                    role="menu"
+                    ref={popupRef} role="menu"
                     aria-label="流程图展开选项"
-                    className="absolute left-0 top-full mt-1.5 z-[120] w-64 rounded-xl bg-monokai-elevated border border-monokai-border shadow-2xl p-1.5 animate-in fade-in zoom-in-95 duration-100 font-sans text-xs"
+                    className="absolute overflow-y-auto top-full mt-1.5 z-[120] w-64 rounded-xl bg-monokai-elevated border border-monokai-border shadow-2xl p-1.5 animate-in fade-in zoom-in-95 duration-100 font-sans text-xs"
                   >
                     <div className="flex items-center justify-between px-2.5 py-1.5 mb-1 border-b border-monokai-border-subtle text-[11px]">
                       <span className="font-semibold text-monokai-fg flex items-center gap-1.5 font-mono">
@@ -1650,7 +1947,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                       ? 'bg-monokai-surface text-monokai-fg border-monokai-border'
                       : 'bg-monokai-bg/35 text-monokai-comment hover:text-monokai-fg hover:bg-monokai-surface/80 border-monokai-border/70'
                   }`}
-                  title="查询执行历史"
+                  aria-label={`查询执行历史 ${recentSnapshots.length} 条`} title="查询执行历史"
                   aria-expanded={openMenu === 'history'}
                   aria-haspopup="dialog"
                 >
@@ -1663,9 +1960,9 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
 
                 {openMenu === 'history' && (
                   <div
-                    role="dialog"
+                    ref={popupRef} role="dialog"
                     aria-label="查询历史"
-                    className="absolute right-0 top-full mt-1.5 z-[120] w-[22rem] max-h-[420px] rounded-xl bg-monokai-elevated border border-monokai-border shadow-2xl p-2.5 flex flex-col gap-1.5 overflow-hidden text-xs animate-in fade-in zoom-in-95 duration-100 font-sans"
+                    className="absolute top-full mt-1.5 z-[120] w-[22rem] max-h-[420px] rounded-xl bg-monokai-elevated border border-monokai-border shadow-2xl p-2.5 flex flex-col gap-1.5 overflow-hidden text-xs animate-in fade-in zoom-in-95 duration-100 font-sans"
                   >
                     <div className="flex items-center justify-between pb-1.5 border-b border-monokai-border-subtle text-[11px] text-monokai-comment">
                       <span className="font-semibold text-monokai-fg flex items-center gap-1.5">
@@ -1674,8 +1971,8 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                       </span>
                       <button
                         type="button"
-                        onClick={closeMenus}
-                        className="p-1 rounded-md hover:bg-monokai-surface hover:text-monokai-fg cursor-pointer text-monokai-comment transition-colors"
+                        onClick={() => { historyPopoverRef.current?.querySelector("button")?.focus(); closeMenus(); }}
+                        className="p-1.5 rounded-md hover:bg-monokai-surface hover:text-monokai-fg cursor-pointer text-monokai-comment transition-colors"
                         aria-label="关闭历史"
                       >
                         <X className="w-3.5 h-3.5" />
@@ -1691,11 +1988,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                           >
                             <button
                               type="button"
-                              onClick={() => {
-                                onUpdateTabSql(activeTab.id, s.sql);
-                                closeMenus();
-                                toastService.info(`已回填「${s.title || '历史查询'}」`);
-                              }}
+                              onClick={() => restoreHistory(s.sql)}
                               className="w-full text-left cursor-pointer min-w-0"
                               title="回填到编辑器"
                             >
@@ -1705,6 +1998,9 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                                   <span className="ml-1.5 text-[9px] text-monokai-yellow font-sans not-italic">执行计划</span>
                                 )}
                               </div>
+                              <div className="truncate font-mono text-xs text-monokai-fg-muted">
+                                {s.sql.trim().slice(0, 180)}
+                              </div>
                               <div className="text-[10px] text-monokai-comment flex items-center gap-1.5 mt-0.5 font-mono">
                                 <span>{s.totalRowCount.toLocaleString()} 行</span>
                                 <span aria-hidden>•</span>
@@ -1713,15 +2009,14 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                                 <span className="truncate">{s.executedAt || '刚刚'}</span>
                               </div>
                             </button>
-                            <div className="flex items-center gap-1 mt-1.5 pt-1.5 border-t border-monokai-border-subtle/80 opacity-0 group-hover:opacity-100 transition-opacity">
+                            <div className="flex items-center gap-1 mt-1.5 pt-1.5 border-t border-monokai-border-subtle/80 [&>button]:min-h-6">
                               <button
                                 type="button"
                                 onClick={e => {
                                   e.stopPropagation();
-                                  onUpdateTabSql(activeTab.id, s.sql);
-                                  closeMenus();
-                                  void onExecuteQuery(s.sql);
+                                  restoreHistory(s.sql, true);
                                 }}
+                                disabled={isRunning}
                                 className="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] text-monokai-green hover:bg-monokai-green/10 cursor-pointer"
                                 title="回填并立即运行"
                               >
@@ -1749,9 +2044,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
                                 type="button"
                                 onClick={e => {
                                   e.stopPropagation();
-                                  onUpdateTabSql(activeTab.id, s.sql);
-                                  closeMenus();
-                                  toastService.info('已回填到编辑器');
+                                  restoreHistory(s.sql);
                                 }}
                                 className="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] text-monokai-comment hover:text-monokai-cyan hover:bg-monokai-cyan/10 cursor-pointer ml-auto"
                                 title="仅回填"
@@ -1884,9 +2177,10 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
       )}
 
       {/* Context Menu for Tab */}
-      {tabContextMenu && (
+      {tabContextMenu && createPortal(
         <div
           ref={tabContextMenuRef}
+          id={tabMenuId}
           role="menu"
           aria-label="标签页操作"
           style={{
@@ -1894,20 +2188,20 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
             left: tabContextMenu.x,
             top: tabContextMenu.y,
             zIndex: 9999,
-            maxHeight: 'calc(100vh - 20px)',
+            maxHeight: 'calc(100dvh - 20px)',
           }}
-          className="min-w-[215px] overflow-y-auto bg-monokai-sidebar border border-monokai-border/90 rounded-lg shadow-2xl py-1 text-xs text-monokai-fg select-none animate-in fade-in zoom-in-95 duration-100 backdrop-blur-md"
+          className="wb-sql-popup font-sans w-[230px] max-w-[calc(100vw-20px)] overflow-y-auto bg-monokai-sidebar border border-monokai-border/90 rounded-lg shadow-2xl py-1 text-xs text-monokai-fg select-none animate-in fade-in zoom-in-95 duration-100 backdrop-blur-md"
           onClick={(e) => e.stopPropagation()}
         >
           {/* Header */}
           <div className="px-3 py-1.5 border-b border-monokai-border/40 text-[11px] font-mono text-monokai-comment flex items-center gap-1.5">
             <FileCode size={12} className="text-monokai-yellow shrink-0" />
-            <span className="truncate font-semibold text-monokai-fg">{tabContextMenu.tab.title}</span>
+            <span title={tabContextMenu.tab.title} className="truncate font-semibold text-monokai-fg">{tabContextMenu.tab.title}</span>
           </div>
 
           {/* Section: Save As Options */}
           <div className="py-1">
-            <button
+            <button role="menuitem" tabIndex={-1}
               type="button"
               className="w-full px-3 py-1.5 flex items-center justify-between text-left hover:bg-monokai-surface hover:text-monokai-yellow transition-colors cursor-pointer group"
               onClick={() => {
@@ -1923,7 +2217,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
               <span className="text-[10px] text-monokai-comment/80 font-mono">书签</span>
             </button>
 
-            <button
+            <button role="menuitem" tabIndex={-1}
               type="button"
               className="w-full px-3 py-1.5 flex items-center justify-between text-left hover:bg-monokai-surface hover:text-monokai-green transition-colors cursor-pointer group"
               onClick={() => {
@@ -1938,7 +2232,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
               <span className="text-[10px] text-monokai-comment/80 font-mono">数据库</span>
             </button>
 
-            <button
+            <button role="menuitem" tabIndex={-1}
               type="button"
               className="w-full px-3 py-1.5 flex items-center justify-between text-left hover:bg-monokai-surface hover:text-monokai-green transition-colors cursor-pointer group"
               onClick={() => {
@@ -1954,7 +2248,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
               <span className="text-[10px] text-monokai-comment/80 font-mono">导出</span>
             </button>
 
-            <button
+            <button role="menuitem" tabIndex={-1}
               type="button"
               className="w-full px-3 py-1.5 flex items-center justify-between text-left hover:bg-monokai-surface hover:text-monokai-fg transition-colors cursor-pointer group"
               onClick={() => {
@@ -1975,7 +2269,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
 
           {/* Section: Rename */}
           <div className="py-0.5">
-            <button
+            <button role="menuitem" tabIndex={-1}
               type="button"
               className="w-full px-3 py-1.5 flex items-center justify-between text-left hover:bg-monokai-surface hover:text-monokai-fg transition-colors cursor-pointer"
               onClick={(e) => {
@@ -1997,7 +2291,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
 
           {/* Section: Close Actions */}
           <div className="py-1">
-            <button
+            <button role="menuitem" tabIndex={-1}
               type="button"
               className="w-full px-3 py-1.5 flex items-center justify-between text-left hover:bg-monokai-pink/20 hover:text-monokai-pink transition-colors cursor-pointer group"
               onClick={(e) => {
@@ -2013,7 +2307,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
               <span className="text-[10px] text-monokai-comment/60 font-mono">中键/✕</span>
             </button>
 
-            <button
+            <button role="menuitem" tabIndex={-1}
               type="button"
               disabled={tabs.length <= 1}
               className={`w-full px-3 py-1.5 flex items-center justify-between text-left transition-colors ${
@@ -2034,7 +2328,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
               </div>
             </button>
 
-            <button
+            <button role="menuitem" tabIndex={-1}
               type="button"
               disabled={tabs.findIndex((t) => t.id === tabContextMenu.tab.id) === tabs.length - 1}
               className={`w-full px-3 py-1.5 flex items-center justify-between text-left transition-colors ${
@@ -2055,7 +2349,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
               </div>
             </button>
 
-            <button
+            <button role="menuitem" tabIndex={-1}
               type="button"
               className="w-full px-3 py-1.5 flex items-center justify-between text-left hover:bg-monokai-pink/20 hover:text-monokai-pink transition-colors cursor-pointer group"
               onClick={() => {
@@ -2069,7 +2363,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
               </div>
             </button>
           </div>
-        </div>
+        </div>, document.body
       )}
 
       {/* Save As Modal */}

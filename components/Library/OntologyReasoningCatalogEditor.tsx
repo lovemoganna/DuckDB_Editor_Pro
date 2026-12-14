@@ -10,7 +10,7 @@ import {
   type OntologyReasoningCatalog,
 } from '../../services/ontology/ontologyReasoningModule';
 import { createOntologySituationModel } from '../../services/ontology/ontologySituationExplorer';
-import { ModalShell, SegmentedTabs, ActionButton, type SegmentedTab } from '../ui/Workbench';
+import { ModalShell, SegmentedTabs, ActionButton, WorkbenchLoadingState, type SegmentedTab } from '../ui/Workbench';
 
 interface OntologyReasoningCatalogEditorProps {
   source: OntologyProjectionSource;
@@ -33,10 +33,15 @@ export const OntologyReasoningCatalogEditor: React.FC<OntologyReasoningCatalogEd
   const [activeDefinition, setActiveDefinition] = useState<DefinitionTab>('world');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  const [loaded, setLoaded] = useState(false);
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const loaded = loadState === 'ready';
+  const requestClose = () => { if (!saving) onClose(); };
 
   useEffect(() => {
     let alive = true;
+    setLoadState('loading');
+    setError('');
     void (async () => {
       try {
         await Promise.all([
@@ -59,15 +64,17 @@ export const OntologyReasoningCatalogEditor: React.FC<OntologyReasoningCatalogEd
             ...inferenceWorkspace,
             features: [...features.values()],
           }, null, 2));
+          setLoadState('ready');
         }
       } catch (caught) {
-        if (alive) setError(caught instanceof Error ? caught.message : String(caught));
-      } finally {
-        if (alive) setLoaded(true);
+        if (alive) {
+          setError(caught instanceof Error ? caught.message : String(caught));
+          setLoadState('failed');
+        }
       }
     })();
     return () => { alive = false; };
-  }, [source]);
+  }, [source, loadAttempt]);
 
   const summary = useMemo(() => {
     try {
@@ -83,6 +90,7 @@ export const OntologyReasoningCatalogEditor: React.FC<OntologyReasoningCatalogEd
   }, [activeDefinition, combinationText, worldText]);
 
   const save = async () => {
+    if (!loaded || saving) return;
     setSaving(true);
     setError('');
     try {
@@ -121,12 +129,12 @@ export const OntologyReasoningCatalogEditor: React.FC<OntologyReasoningCatalogEd
       title="Ontology 推演定义"
       description="在 Ontology 主模块维护稳定属性、世界变化规则，以及供组合探索验证的特征规则"
       size="xl"
-      onClose={onClose}
+      onClose={requestClose}
       footer={
-        <div className="flex items-center justify-between w-full">
+        <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <span className="text-xs text-monokai-comment">同一 logicalId + version 不可覆盖；修改定义时请递增版本</span>
           <div className="flex items-center gap-2.5">
-            <ActionButton variant="ghost" onClick={onClose}>
+            <ActionButton variant="ghost" onClick={requestClose} disabled={saving}>
               取消
             </ActionButton>
             <ActionButton
@@ -142,7 +150,7 @@ export const OntologyReasoningCatalogEditor: React.FC<OntologyReasoningCatalogEd
         </div>
       }
     >
-      <div className="flex flex-col h-[65vh] min-h-[420px] space-y-3">
+      <div className="flex flex-col h-[65dvh] min-h-64 space-y-3">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <SegmentedTabs<DefinitionTab>
             value={activeDefinition}
@@ -152,22 +160,34 @@ export const OntologyReasoningCatalogEditor: React.FC<OntologyReasoningCatalogEd
             tone="accent"
             size="sm"
           />
-          <div className="text-xs font-mono font-medium text-monokai-cyan">{summary}</div>
+          {loaded && <div className="text-xs font-mono font-medium text-monokai-cyan">{summary}</div>}
         </div>
 
-        {error && (
+        {error && loaded && (
           <div role="alert" className="rounded-lg bg-monokai-pink/10 border border-monokai-pink/30 p-3 text-xs text-monokai-pink">
             {error}
           </div>
         )}
 
         <div className="flex-1 min-h-0 rounded-xl border border-monokai-border overflow-hidden bg-monokai-bg flex flex-col">
-          {activeDefinition === 'world' ? (
+          {loadState === 'loading' ? (
+            <WorkbenchLoadingState label="正在加载推演定义…" compact />
+          ) : loadState === 'failed' ? (
+            <div className="m-auto flex max-w-full flex-col items-center gap-3 p-4 text-center">
+              <div role="alert" className="break-words text-sm text-monokai-pink">
+                无法加载推演定义。{error}
+              </div>
+              <ActionButton onClick={() => setLoadAttempt(attempt => attempt + 1)}>重试加载</ActionButton>
+            </div>
+          ) : activeDefinition === 'world' ? (
             <textarea
               aria-label="Ontology 世界变化定义 JSON"
               value={worldText}
-              onChange={event => setWorldText(event.target.value)}
-              disabled={!loaded}
+              onChange={event => {
+                setWorldText(event.target.value);
+                setError('');
+              }}
+              readOnly={saving}
               spellCheck={false}
               className="flex-1 min-h-0 w-full resize-none p-4 font-mono text-xs leading-relaxed text-monokai-fg bg-transparent outline-none focus:ring-1 focus:ring-monokai-accent/40"
             />
@@ -175,8 +195,11 @@ export const OntologyReasoningCatalogEditor: React.FC<OntologyReasoningCatalogEd
             <textarea
               aria-label="Ontology 特征组合定义 JSON"
               value={combinationText}
-              onChange={event => setCombinationText(event.target.value)}
-              disabled={!loaded}
+              onChange={event => {
+                setCombinationText(event.target.value);
+                setError('');
+              }}
+              readOnly={saving}
               spellCheck={false}
               className="flex-1 min-h-0 w-full resize-none p-4 font-mono text-xs leading-relaxed text-monokai-fg bg-transparent outline-none focus:ring-1 focus:ring-monokai-accent/40"
             />

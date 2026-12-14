@@ -1,3 +1,6 @@
+import { createPortal } from 'react-dom';
+import { quoteIdent, quoteLiteral } from '../../services/databaseCatalog';
+import { moveMenuFocus } from './menuFocus';
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Search,
@@ -38,13 +41,14 @@ export interface DataExplorerPanelProps {
   catalogTree?: CatalogTreeResult | null;
   selectedObjectRef?: ObjectRef | null;
   databaseName?: string;
+  schemaName?: string;
   tables?: string[];
   currentTable?: string | null;
   onSelectObjectRef?: (ref: ObjectRef) => void;
   onQueryObjectRef?: (ref: ObjectRef) => void;
   onPreviewObjectRef?: (ref: ObjectRef) => void;
   onSelectTable?: (tableName: string) => void;
-  onQueryTable?: (tableName: string) => void;
+  onQueryTable?: (sql: string) => void;
   onPreviewTable?: (tableName: string) => void;
   onDoubleClickTable?: (tableName: string) => void;
   onRefreshTables: () => void;
@@ -77,6 +81,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
   tables = [],
   currentTable,
   databaseName = 'duckdb_manager_workspace',
+  schemaName = 'main',
   selectedObjectRef,
   onSelectObjectRef,
   onQueryObjectRef,
@@ -128,7 +133,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
 
   // Context Menu state
   const [contextMenu, setContextMenu] = useState<{
-    visible: boolean;
+    trigger: HTMLElement;
     x: number;
     y: number;
     name: string;
@@ -164,7 +169,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
   // Focus search shortcut Ctrl+P
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
+      if (!e.defaultPrevented && !e.shiftKey && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
         e.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
@@ -174,15 +179,27 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (contextMenuRef.current && !contextMenuRef.current.contains(e.target as Node)) {
-        setContextMenu(null);
-      }
+  React.useLayoutEffect(() => {
+    const menu = contextMenuRef.current;
+    if (!menu || !contextMenu) return;
+    const position = () => {
+      menu.style.left = Math.max(8, Math.min(contextMenu.x, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+      menu.style.top = Math.max(8, Math.min(contextMenu.y, window.innerHeight - menu.offsetHeight - 8)) + 'px';
     };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+    position();
+    menu.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true });
+    const dismiss = (e: Event) => {
+      if (!menu.contains(e.target as Node)) setContextMenu(null);
+    };
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('focusin', dismiss);
+    window.addEventListener('resize', position);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('focusin', dismiss);
+      window.removeEventListener('resize', position);
+    };
+  }, [contextMenu]);
 
   const toggleSection = (section: string) => {
     setExpandedSections(prev => ({ ...prev, [section]: !prev[section] }));
@@ -272,6 +289,18 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
     return recentItems.filter(r => r.toLowerCase().includes(searchTerm.toLowerCase().trim()));
   }, [recentItems, searchTerm]);
 
+  const qualified = (name: string) => [databaseName, schemaName, name].map(quoteIdent).join('.');
+  const queryTable = (name: string) => onQueryTable?.(`SELECT * FROM ${qualified(name)} LIMIT 100;`);
+  const copyName = async (name: string) => {
+    contextMenu?.trigger.focus();
+    setContextMenu(null);
+    try {
+      await navigator.clipboard.writeText(name);
+      toastService.success('已复制 ' + name);
+    } catch {
+      toastService.error('复制失败，请检查剪贴板权限');
+    }
+  };
   const handleTableClick = (tableName: string) => {
     if (onSelectTable) {
       onSelectTable(tableName);
@@ -282,19 +311,29 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
     if (onDoubleClickTable) {
       onDoubleClickTable(tableName);
     } else if (onQueryTable) {
-      onQueryTable(tableName);
+      queryTable(tableName);
     }
   };
 
-  const handleContextMenu = (e: React.MouseEvent, name: string, itemType: 'table' | 'view' | 'file') => {
+  const handleContextMenu = (e: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>, name: string, itemType: 'table' | 'view' | 'file') => {
+    if ('key' in e) {
+      if (e.target !== e.currentTarget) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (itemType === 'file') e.currentTarget.click();
+        else handleTableDoubleClick(name);
+        return;
+      }
+      if (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10')) return;
+    }
     e.preventDefault();
     e.stopPropagation();
+    const rect = e.currentTarget.getBoundingClientRect();
     setContextMenu({
-      visible: true,
-      x: e.clientX,
-      y: e.clientY,
-      name,
-      itemType,
+      trigger: e.currentTarget,
+      x: 'clientX' in e && e.clientX ? e.clientX : rect.left,
+      y: 'clientY' in e && e.clientY ? e.clientY : rect.bottom,
+      name, itemType,
     });
   };
 
@@ -604,6 +643,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
           <Search className="w-3.5 h-3.5 absolute left-2 text-monokai-comment pointer-events-none" />
           <input
             ref={searchInputRef}
+            aria-label="搜索表、视图、文件"
             type="text"
             value={searchTerm}
             onChange={e => setSearchTerm(e.target.value)}
@@ -612,8 +652,10 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
           />
           {searchTerm && (
             <button
-              onClick={() => setSearchTerm('')}
-              className="absolute right-2 text-monokai-comment hover:text-monokai-fg cursor-pointer"
+              aria-label="清空搜索"
+              title="清空搜索"
+              onClick={() => { setSearchTerm(''); searchInputRef.current?.focus(); }}
+              className="absolute right-0.5 grid place-items-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-fg hover:bg-monokai-elevated cursor-pointer"
             >
               <X className="w-3 h-3" />
             </button>
@@ -744,7 +786,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                                 window.dispatchEvent(new CustomEvent('open-create-table-modal'));
                               }
                             }}
-                            className="opacity-0 group-hover/header:opacity-100 flex items-center justify-center w-5 h-5 rounded text-monokai-comment hover:text-monokai-yellow hover:bg-monokai-surface transition-all cursor-pointer shrink-0"
+                            className="wb-tree-action group-hover/header:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-yellow hover:bg-monokai-surface transition-all cursor-pointer shrink-0"
                             title="新建数据表"
                             aria-label="新建数据表"
                           >
@@ -757,7 +799,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                                 e.stopPropagation();
                                 handleClearAllTables();
                               }}
-                              className="opacity-0 group-hover/header:opacity-100 flex items-center justify-center w-5 h-5 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0"
+                              className="wb-tree-action group-hover/header:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0"
                               title="一键清空所有数据表"
                               aria-label="一键清空所有数据表"
                             >
@@ -779,7 +821,9 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                                 key={tableName}
                                 onClick={() => handleTableClick(tableName)}
                                 onDoubleClick={() => handleTableDoubleClick(tableName)}
-                                onContextMenu={e => handleContextMenu(e, tableName, 'table')}
+                                tabIndex={0} aria-keyshortcuts="Shift+F10" aria-description="Enter 查询，Shift+F10 打开操作"
+                  onKeyDown={e => handleContextMenu(e, tableName, 'table')}
+                  onContextMenu={e => handleContextMenu(e, tableName, 'table')}
                                 title="单击查看列画像 · 双击查询前 100 行"
                                 className={`group flex h-[28px] items-center justify-between px-2 rounded-md cursor-pointer transition-colors ${
                                   isSelected
@@ -800,12 +844,12 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       if (onQueryTable) {
-                                        onQueryTable(tableName);
+                                        queryTable(tableName);
                                       } else if (onDoubleClickTable) {
                                         onDoubleClickTable(tableName);
                                       }
                                     }}
-                                    className="opacity-0 group-hover:opacity-100 flex items-center justify-center w-5 h-5 rounded text-monokai-comment hover:text-monokai-green hover:bg-monokai-green/15 transition-all cursor-pointer shrink-0 ml-0.5"
+                                    className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-green hover:bg-monokai-green/15 transition-all cursor-pointer shrink-0 ml-0.5"
                                     title={`快速查询表数据 (SELECT * FROM ${tableName} LIMIT 100)`}
                                     aria-label={`快速查询表 ${tableName}`}
                                   >
@@ -822,7 +866,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                                         toastService.info(`已插入表名 "${tableName}" 到编辑器`);
                                       }
                                     }}
-                                    className="opacity-0 group-hover:opacity-100 flex items-center justify-center w-5 h-5 rounded text-monokai-comment hover:text-monokai-cyan hover:bg-monokai-cyan/15 transition-all cursor-pointer shrink-0 ml-0.5"
+                                    className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-cyan hover:bg-monokai-cyan/15 transition-all cursor-pointer shrink-0 ml-0.5"
                                     title={`插入表名 "${tableName}" 到当前 SQL 编辑器`}
                                     aria-label={`插入表名 ${tableName}`}
                                   >
@@ -834,7 +878,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                                       e.stopPropagation();
                                       onAddToDataFlow?.(tableName);
                                     }}
-                                    className="opacity-0 group-hover:opacity-100 flex items-center justify-center w-5 h-5 rounded text-monokai-comment hover:text-monokai-accent hover:bg-monokai-accent/15 transition-all cursor-pointer shrink-0 ml-0.5"
+                                    className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-accent hover:bg-monokai-accent/15 transition-all cursor-pointer shrink-0 ml-0.5"
                                     title={`将表 ${tableName} 添加到数据流画布`}
                                     aria-label={`将表 ${tableName} 添加到数据流画布`}
                                   >
@@ -846,7 +890,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                                       e.stopPropagation();
                                       void handleDeleteItem(tableName, 'table');
                                     }}
-                                    className="opacity-0 group-hover:opacity-100 flex items-center justify-center w-5 h-5 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0 ml-0.5"
+                                    className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0 ml-0.5"
                                     title={`删除表 ${tableName}`}
                                     aria-label={`删除表 ${tableName}`}
                                   >
@@ -882,7 +926,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                               e.stopPropagation();
                               handleClearAllViews();
                             }}
-                            className="opacity-0 group-hover/header:opacity-100 flex items-center justify-center w-5 h-5 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0"
+                            className="wb-tree-action group-hover/header:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0"
                             title="一键清空所有视图"
                             aria-label="一键清空所有视图"
                           >
@@ -900,7 +944,9 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                                 key={viewName}
                                 onClick={() => handleTableClick(viewName)}
                                 onDoubleClick={() => handleTableDoubleClick(viewName)}
-                                onContextMenu={e => handleContextMenu(e, viewName, 'view')}
+                                tabIndex={0} aria-keyshortcuts="Shift+F10" aria-description="Enter 查询，Shift+F10 打开操作"
+                  onKeyDown={e => handleContextMenu(e, viewName, 'view')}
+                  onContextMenu={e => handleContextMenu(e, viewName, 'view')}
                                 className={`group flex h-[28px] items-center justify-between px-2 rounded-md cursor-pointer transition-colors ${
                                   isSelected
                                     ? 'bg-monokai-elevated text-monokai-fg font-medium'
@@ -917,12 +963,12 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       if (onQueryTable) {
-                                        onQueryTable(viewName);
+                                        queryTable(viewName);
                                       } else if (onDoubleClickTable) {
                                         onDoubleClickTable(viewName);
                                       }
                                     }}
-                                    className="opacity-0 group-hover:opacity-100 flex items-center justify-center w-5 h-5 rounded text-monokai-comment hover:text-monokai-green hover:bg-monokai-green/15 transition-all cursor-pointer shrink-0 ml-0.5"
+                                    className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-green hover:bg-monokai-green/15 transition-all cursor-pointer shrink-0 ml-0.5"
                                     title={`快速查询视图 (SELECT * FROM ${viewName} LIMIT 100)`}
                                     aria-label={`快速查询视图 ${viewName}`}
                                   >
@@ -939,7 +985,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                                         toastService.info(`已插入视图名 "${viewName}" 到编辑器`);
                                       }
                                     }}
-                                    className="opacity-0 group-hover:opacity-100 flex items-center justify-center w-5 h-5 rounded text-monokai-comment hover:text-monokai-cyan hover:bg-monokai-cyan/15 transition-all cursor-pointer shrink-0 ml-0.5"
+                                    className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-cyan hover:bg-monokai-cyan/15 transition-all cursor-pointer shrink-0 ml-0.5"
                                     title={`插入视图名 "${viewName}" 到当前 SQL 编辑器`}
                                     aria-label={`插入视图名 ${viewName}`}
                                   >
@@ -951,7 +997,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                                       e.stopPropagation();
                                       onAddToDataFlow?.(viewName);
                                     }}
-                                    className="opacity-0 group-hover:opacity-100 flex items-center justify-center w-5 h-5 rounded text-monokai-comment hover:text-monokai-accent hover:bg-monokai-accent/15 transition-all cursor-pointer shrink-0 ml-0.5"
+                                    className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-accent hover:bg-monokai-accent/15 transition-all cursor-pointer shrink-0 ml-0.5"
                                     title={`将视图 ${viewName} 添加到数据流画布`}
                                     aria-label={`将视图 ${viewName} 添加到数据流画布`}
                                   >
@@ -963,7 +1009,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                                       e.stopPropagation();
                                       void handleDeleteItem(viewName, 'view');
                                     }}
-                                    className="opacity-0 group-hover:opacity-100 flex items-center justify-center w-5 h-5 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0 ml-0.5"
+                                    className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0 ml-0.5"
                                     title={`删除视图 ${viewName}`}
                                     aria-label={`删除视图 ${viewName}`}
                                   >
@@ -999,7 +1045,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                               e.stopPropagation();
                               handleClearAllMacros();
                             }}
-                            className="opacity-0 group-hover/header:opacity-100 flex items-center justify-center w-5 h-5 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0"
+                            className="wb-tree-action group-hover/header:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0"
                             title="一键清空所有宏"
                             aria-label="一键清空所有宏"
                           >
@@ -1026,7 +1072,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                                   e.stopPropagation();
                                   void handleDeleteMacro(macroName);
                                 }}
-                                className="opacity-0 group-hover:opacity-100 flex items-center justify-center w-5 h-5 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0 ml-1"
+                                className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0 ml-1"
                                 title={`删除宏 ${macroName}`}
                                 aria-label={`删除宏 ${macroName}`}
                               >
@@ -1066,7 +1112,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                   e.stopPropagation();
                   void handleClearAllFiles();
                 }}
-                className="opacity-0 group-hover/header:opacity-100 flex items-center justify-center w-5 h-5 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0"
+                className="wb-tree-action group-hover/header:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0"
                 title="一键清空文件与远程源"
                 aria-label="一键清空文件与远程源"
               >
@@ -1080,7 +1126,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
               {filteredRemoteSources.map(source => (
                 <div
                   key={source.name}
-                  onClick={() => onQueryTable?.(`SELECT * FROM read_parquet('${source.uri}*.parquet') LIMIT 100;`)}
+                  onClick={() => onQueryTable?.(`SELECT * FROM read_parquet(${quoteLiteral(source.uri + '*.parquet')}) LIMIT 100;`)}
                   className="group flex h-[28px] items-center justify-between px-2 rounded hover:bg-monokai-surface text-monokai-fg-muted hover:text-monokai-fg cursor-pointer"
                   title="点击生成远程文件查询"
                 >
@@ -1094,7 +1140,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                       e.stopPropagation();
                       handleDeleteRemoteSource(source.name);
                     }}
-                    className="opacity-0 group-hover:opacity-100 flex items-center justify-center w-5 h-5 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0 ml-1"
+                    className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0 ml-1"
                     title={`移除远程源 ${source.name}`}
                     aria-label={`移除远程源 ${source.name}`}
                   >
@@ -1106,7 +1152,9 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
               {dbFiles.map(file => (
                 <div
                   key={file.name}
-                  onClick={() => onQueryTable?.(`SELECT * FROM '${file.name}' LIMIT 100;`)}
+                  onClick={() => onQueryTable?.(`SELECT * FROM ${quoteLiteral(file.name)} LIMIT 100;`)}
+                  tabIndex={0} aria-keyshortcuts="Shift+F10" aria-description="Enter 查询，Shift+F10 打开操作"
+                  onKeyDown={e => handleContextMenu(e, file.name, 'file')}
                   onContextMenu={e => handleContextMenu(e, file.name, 'file')}
                   className="group flex h-[28px] items-center justify-between px-2 rounded hover:bg-monokai-surface text-monokai-fg-muted hover:text-monokai-fg cursor-pointer"
                 >
@@ -1122,7 +1170,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                         e.stopPropagation();
                         void handleDeleteItem(file.name, 'file');
                       }}
-                      className="opacity-0 group-hover:opacity-100 flex items-center justify-center w-5 h-5 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0 ml-1"
+                      className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0 ml-1"
                       title={`卸载文件 ${file.name}`}
                       aria-label={`卸载文件 ${file.name}`}
                     >
@@ -1157,7 +1205,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                   e.stopPropagation();
                   handleClearAllRecent();
                 }}
-                className="opacity-0 group-hover/header:opacity-100 flex items-center justify-center w-5 h-5 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0"
+                className="wb-tree-action group-hover/header:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0"
                 title="一键清空最近打开记录"
                 aria-label="一键清空最近打开记录"
               >
@@ -1177,9 +1225,9 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                       if (trimmed.toUpperCase().startsWith('SELECT') || trimmed.toUpperCase().startsWith('WITH') || trimmed.toUpperCase().startsWith('DESCRIBE')) {
                         onQueryTable(trimmed);
                       } else if (trimmed.endsWith('.sql')) {
-                        onQueryTable(`SELECT * FROM '${trimmed}' LIMIT 100;`);
+                        onQueryTable(`SELECT * FROM ${quoteLiteral(trimmed)} LIMIT 100;`);
                       } else {
-                        onQueryTable(`SELECT * FROM "${trimmed}" LIMIT 100;`);
+                        queryTable(trimmed);
                       }
                     }
                   }}
@@ -1195,7 +1243,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                       e.stopPropagation();
                       handleDeleteRecentItem(item);
                     }}
-                    className="opacity-0 group-hover:opacity-100 flex items-center justify-center w-5 h-5 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0 ml-1"
+                    className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0 ml-1"
                     title={`移除记录 ${item}`}
                     aria-label={`移除记录 ${item}`}
                   >
@@ -1291,15 +1339,23 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
       </ModalShell>
 
       {/* 4. Object Context Menu */}
-      {contextMenu && contextMenu.visible && (
+      {contextMenu && createPortal(
         <div
           ref={contextMenuRef}
-          className="fixed z-50 w-52 rounded-lg bg-monokai-elevated border border-monokai-border shadow-2xl py-1 text-xs text-monokai-fg font-sans"
-          style={{
-            top: Math.min(contextMenu.y, window.innerHeight - 280),
-            left: Math.min(contextMenu.x, window.innerWidth - 220),
+          role="group" aria-label="数据源操作"
+          className="wb-sql-popup fixed z-[9998] w-56 max-w-[calc(100vw-16px)] max-h-[calc(100dvh-16px)] overflow-y-auto rounded-lg bg-monokai-elevated border border-monokai-border shadow-xl py-1 text-xs text-monokai-fg font-sans [&_button]:min-h-8"
+          onKeyDown={event => {
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              event.stopPropagation();
+              contextMenu.trigger.focus();
+              setContextMenu(null);
+            } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+              moveMenuFocus(event.currentTarget, event.nativeEvent);
+            }
           }}
         >
+          <div className="px-3 py-1.5 truncate text-monokai-fg-muted font-mono border-b border-monokai-border" title={contextMenu.name}>{contextMenu.name}</div>
           {contextMenu.itemType !== 'file' ? (
             <>
               <button
@@ -1314,7 +1370,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
               </button>
               <button
                 onClick={() => {
-                  onQueryTable?.(`SELECT * FROM ${contextMenu.name} LIMIT 100;`);
+                  queryTable(contextMenu.name);
                   setContextMenu(null);
                 }}
                 className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-monokai-surface hover:text-monokai-fg text-left cursor-pointer"
@@ -1324,9 +1380,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
               </button>
               <button
                 onClick={() => {
-                  navigator.clipboard.writeText(contextMenu.name);
-                  setContextMenu(null);
-                  toastService.success(`已复制表名: ${contextMenu.name}`);
+                  void copyName(qualified(contextMenu.name));
                 }}
                 className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-monokai-surface hover:text-monokai-fg text-left cursor-pointer"
               >
@@ -1335,7 +1389,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
               </button>
               <button
                 onClick={() => {
-                  onQueryTable?.(`DESCRIBE ${contextMenu.name};`);
+                  onQueryTable?.(`DESCRIBE ${qualified(contextMenu.name)};`);
                   setContextMenu(null);
                 }}
                 className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-monokai-surface hover:text-monokai-fg text-left cursor-pointer"
@@ -1348,7 +1402,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
             <>
               <button
                 onClick={() => {
-                  onQueryTable?.(`SELECT * FROM '${contextMenu.name}' LIMIT 100;`);
+                  onQueryTable?.(`SELECT * FROM ${quoteLiteral(contextMenu.name)} LIMIT 100;`);
                   setContextMenu(null);
                 }}
                 className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-monokai-surface hover:text-monokai-fg text-left cursor-pointer"
@@ -1358,9 +1412,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
               </button>
               <button
                 onClick={() => {
-                  navigator.clipboard.writeText(contextMenu.name);
-                  setContextMenu(null);
-                  toastService.success(`已复制文件名: ${contextMenu.name}`);
+                  void copyName(contextMenu.name);
                 }}
                 className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-monokai-surface hover:text-monokai-fg text-left cursor-pointer"
               >
@@ -1377,10 +1429,10 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>
-              {contextMenu.itemType === 'file' ? '卸载文件' : '删除表 (Drop Table)'}
+              {contextMenu.itemType === 'file' ? '卸载文件' : contextMenu.itemType === 'view' ? '删除视图' : '删除表'}
             </span>
           </button>
-        </div>
+        </div>, document.body
       )}
 
       {/* 统一操作确认对话框 */}

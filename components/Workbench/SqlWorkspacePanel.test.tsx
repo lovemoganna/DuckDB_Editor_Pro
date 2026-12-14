@@ -68,6 +68,30 @@ describe('SqlWorkspacePanel MECE Toolbar & Flowchart Interaction Tests', () => {
     localStorage.clear();
   });
 
+  it('moves focus through execution commands and returns it on Escape', () => {
+    render(<SqlWorkspacePanel {...defaultProps} />);
+    const trigger = screen.getByRole('button', { name: '更多执行选项' });
+    fireEvent.click(trigger);
+    const commands = screen.getAllByRole('menuitem');
+    expect(commands[0]).toHaveFocus();
+    fireEvent.keyDown(commands[0], { key: 'ArrowUp' });
+    expect(commands[commands.length - 1]).toHaveFocus();
+    fireEvent.keyDown(commands[commands.length - 1], { key: 'Escape' });
+    expect(trigger).toHaveFocus();
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('switches queries by keyboard without nesting the close command in the tab', () => {
+    const onSelectTab = vi.fn();
+    const tabs = [...mockTabs, { ...mockTabs[0], id: 'tab-2', title: 'query_2.sql' }];
+    render(<SqlWorkspacePanel {...defaultProps} tabs={tabs} onSelectTab={onSelectTab} />);
+    const [first, second] = screen.getAllByRole('tab').filter(tab => tab.closest('[data-query-strip]'));
+    expect(first.querySelector('button')).toBeNull();
+    fireEvent.keyDown(first, { key: 'ArrowRight' });
+    expect(onSelectTab).toHaveBeenCalledWith(tabs[1].id);
+    expect(second).toHaveFocus();
+  });
+
   it('lets keyboard users resize and reset the editor/result split with persisted bounds', () => {
     render(<SqlWorkspacePanel {...defaultProps} />);
     const splitter = screen.getByRole('separator', {name:'调整 SQL 编辑器与结果区域高度'});
@@ -96,7 +120,7 @@ describe('SqlWorkspacePanel MECE Toolbar & Flowchart Interaction Tests', () => {
     render(<SqlWorkspacePanel {...defaultProps} isDataFlowActive={false} />);
 
     // Zone 1: Core Execution — Run button and stop
-    expect(screen.getByTitle('运行全文 (Ctrl+Enter)')).toBeInTheDocument();
+    expect(screen.getByTitle('运行选区或当前语句 (Ctrl+Enter)')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '更多执行选项' })).toBeInTheDocument();
     // Stop button (disabled when not running) has title "无正在执行的查询"
     expect(screen.getByTitle('无正在执行的查询')).toBeInTheDocument();

@@ -54,6 +54,17 @@ describe('DuckDBRuntime storage selection', () => {
 });
 
 describe('DuckDBRuntime execution contracts', () => {
+  it('uses Arrow time units at midnight and preserves nulls and unrelated integers', () => {
+    const fields = [0, 1, 2, 3].map(unit => ({name: 't' + unit, type: {typeId: 9, unit}}));
+    expect(duckDBResultToRows({
+      schema: {fields},
+      toArray: () => [{t0: 1, t1: 1, t2: 1n, t3: 1n, unrelated: 1}, {t0: null, t2: 45296000000n}],
+    })).toEqual([
+      {t0: '00:00:01', t1: '00:00:00.001', t2: '00:00:00.000001', t3: '00:00:00.000000001', unrelated: 1},
+      {t0: null, t2: '12:34:56'},
+    ]);
+  });
+
   it('only reports the engine ready after a real query returns the expected value', async () => {
     const healthyConnection = {
       query: vi.fn().mockResolvedValue({

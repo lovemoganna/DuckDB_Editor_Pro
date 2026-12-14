@@ -2,6 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { aiService, preferIpv4Loopback } from './aiService';
+import { aiConfigStore } from './aiConfigStore';
 
 describe('preferIpv4Loopback', () => {
   it('rewrites localhost to 127.0.0.1 for loopback AI endpoints', () => {
@@ -17,6 +18,7 @@ describe('aiService LM Studio provider', () => {
 
   afterEach(() => {
     global.fetch = originalFetch;
+    aiConfigStore.clearSecret();
     localStorage.clear();
     vi.restoreAllMocks();
   });
@@ -132,11 +134,12 @@ describe('aiService LM Studio provider', () => {
   });
 
   it('retries without response_format if provider returns 400 Bad Request on OpenAI endpoint', async () => {
-    localStorage.setItem('duckdb_ai_provider', 'openai');
-    localStorage.setItem('duckdb_ai_api_key', 'test-key');
+    aiConfigStore.setConfig({ provider: 'openai', apiKey: 'test-key' });
+    expect(localStorage.getItem('duckdb_ai_api_key')).toBeNull();
 
     let callCount = 0;
     global.fetch = vi.fn().mockImplementation(async (_url, options) => {
+      expect(options.headers.Authorization).toBe('Bearer test-key');
       callCount++;
       const body = JSON.parse(options.body);
       if (body.response_format) {

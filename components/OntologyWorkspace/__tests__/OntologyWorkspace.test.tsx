@@ -1,16 +1,19 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { useOntologyWorkspaceStore } from '../../../hooks/useOntologyWorkspaceStore';
 import { OntologyWorkspace } from '../OntologyWorkspace';
+import { ontologyWorkspaceRepository } from '../../../services/ontology/ontologyWorkspaceRepository';
 
 describe('Ontology Workspace & State Pipeline', () => {
   beforeEach(() => {
-    // Reset store state before each test
+    useOntologyWorkspaceStore.setState(useOntologyWorkspaceStore.getInitialState(), true);
     const store = useOntologyWorkspaceStore.getState();
     store.setActiveMode('map');
     store.setFocusEntity('Product');
   });
+
+  afterEach(() => vi.restoreAllMocks());
 
   it('initializes with single Analysis Context and core ontology topology', () => {
     const state = useOntologyWorkspaceStore.getState();
@@ -96,12 +99,15 @@ describe('Ontology Workspace & State Pipeline', () => {
   });
 
   it('runs reasoning and transitions status pipeline to completed', async () => {
+    const recordRun = vi.spyOn(ontologyWorkspaceRepository, 'recordRun').mockResolvedValue('test-reasoning-run');
     const { runReasoning } = useOntologyWorkspaceStore.getState();
     await runReasoning();
 
     const state = useOntologyWorkspaceStore.getState();
     expect(state.statePipeline.reasoningStatus).toBe('completed');
     expect(state.reasoningReport.status).toBe('current');
+    expect(state.reasoningRunId).toBe('test-reasoning-run');
+    expect(recordRun).toHaveBeenCalledWith('reasoning', state.currentRevisionId, 'completed', state.reasoningReport);
     expect(state.reasoningReport.inferredAxioms.length).toBeGreaterThan(0);
   });
 

@@ -4,6 +4,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Search } from 'lucide-react';
+import { ConfirmDialogProvider, useConfirmDialog } from './ConfirmDialog';
 import { ActionButton, DrawerShell, ModalShell, EmptyState, IconButton, PanelHeader, SegmentedTabs, Toolbar } from './Workbench';
 
 afterEach(cleanup);
@@ -111,6 +112,26 @@ describe('workbench UI primitives', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: '父操作' }));
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(closeParent).toHaveBeenCalledOnce();
+  });
+
+  it('focuses cancel on confirmation and restores the launching control after Escape', async () => {
+    const onResult = vi.fn();
+    function Trigger() {
+      const { confirm } = useConfirmDialog();
+      return <button onClick={() => void confirm({ title: '覆盖数据表？', variant: 'danger' }).then(onResult)}>导入</button>;
+    }
+
+    render(<ConfirmDialogProvider><Trigger /></ConfirmDialogProvider>);
+    const trigger = screen.getByRole('button', { name: '导入' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const cancel = screen.getByRole('button', { name: '取消' });
+    expect(cancel).toHaveFocus();
+
+    fireEvent.keyDown(cancel, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: '覆盖数据表？' })).toBeNull();
+    expect(trigger).toHaveFocus();
+    await vi.waitFor(() => expect(onResult).toHaveBeenCalledWith(false));
   });
 
   it('excludes hidden and disabled controls from the dialog tab boundary', () => {

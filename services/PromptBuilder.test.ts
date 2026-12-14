@@ -4,6 +4,16 @@ import { PromptBuilder } from './PromptBuilder';
 import { AnalysisSummary } from '../types';
 
 describe('PromptBuilder (AI Schema v5.1 - Cognitive Layers)', () => {
+    it('gives SQL error diagnosis the original DuckDB error and limits the repair scope', () => {
+        const sql = 'SELECT amountt FROM orders WHERE paid';
+        const error = 'Binder Error: Referenced column "amountt" not found\nCandidate bindings: "amount"';
+        const prompt = PromptBuilder.buildSqlAnalyzePrompt(sql, 'orders(amount INTEGER, paid BOOLEAN)', undefined, error);
+        expect(prompt).toContain(sql);
+        expect(prompt).toContain(error);
+        expect(prompt).toContain('保持查询意图的最小修正');
+        expect(prompt).not.toContain('最近一次执行的结果摘要');
+    });
+
     const mockSummary: AnalysisSummary = {
         tableName: 'test_table',
         rowCount: 100,

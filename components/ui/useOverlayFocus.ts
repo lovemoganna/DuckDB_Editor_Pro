@@ -29,7 +29,7 @@ export function useOverlayFocus(open: boolean, panelRef: RefObject<HTMLElement>,
     if (autoFocus) {
       const alreadyFocused = document.activeElement as HTMLElement | null;
       const target = (alreadyFocused && initialItems.includes(alreadyFocused) ? alreadyFocused : null)
-        || initialItems.find(item => item.hasAttribute('autofocus'))
+        || initialItems.find(item => item.matches('[data-overlay-autofocus], [autofocus]'))
         || initialItems.find(item => item.matches('input, textarea, select'))
         || initialItems[0] || panel;
       target.focus();

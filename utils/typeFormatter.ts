@@ -12,6 +12,10 @@
  *    - Copy, export, sort, and filter always operate on true raw values.
  */
 
+export function isNumericResultType(type?: string | null): boolean {
+  return /^(?:U?(?:TINY|SMALL|BIG|HUGE)?INT(?:EGER)?|FLOAT|DOUBLE|(?:DECIMAL|NUMERIC)(?:\(\d+(?:,\s*\d+)?\))?)$/.test(normalizeDuckDBType(type));
+}
+
 export interface FormatterOptions {
   maxDecimals?: number;
   nullPlaceholder?: string;

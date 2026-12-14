@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { duckDBService } from '../duckdbService';
 import { useWorkflowStore } from './workflowStore';
 import {
@@ -42,6 +42,8 @@ describe('Workflow Store & State Machine Tests', () => {
     expect(useWorkflowStore.getState().availableTables).toEqual([]);
   });
   beforeEach(() => {
+    vi.spyOn(duckDBService, 'getTables').mockResolvedValue([]);
+    vi.spyOn(duckDBService, 'getLogicalFlowContext').mockResolvedValue({});
     localStorage.removeItem('duckdb_workflow_state_v3');
     useWorkflowStore.setState({
       nodes: [],
@@ -57,6 +59,8 @@ describe('Workflow Store & State Machine Tests', () => {
       activeSqlRange: null,
     });
   });
+
+  afterEach(() => vi.restoreAllMocks());
 
   it('resetToDefaultDemo clears graph when no active SQL (never injects ecommerce demo)', async () => {
     seedCustomGraphFixture();

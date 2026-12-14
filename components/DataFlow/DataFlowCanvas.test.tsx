@@ -1,9 +1,10 @@
-import { describe, it, expect, vi, beforeAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import { render, screen, fireEvent, within, act, waitFor } from '@testing-library/react';
 import { DataFlowCanvas } from './DataFlowCanvas';
 import { DataFlowCustomEdge } from './edges/DataFlowCustomEdge';
 import { useWorkflowStore } from '../../services/dataflow/workflowStore';
+import { duckDBService } from '../../services/duckdbService';
 
 // Mock ResizeObserver for jsdom
 global.ResizeObserver = class ResizeObserver {
@@ -46,6 +47,12 @@ vi.mock('reactflow', async () => {
 });
 
 describe('DataFlowCanvas UI & Integration Tests', () => {
+  beforeEach(() => {
+    // jsdom tests exercise the real parser and layout with a deterministic catalog.
+    vi.spyOn(duckDBService, 'getLogicalFlowContext').mockResolvedValue({});
+  });
+  afterEach(() => vi.restoreAllMocks());
+
   it('offers all SQL layouts and changes geometry without losing relationships', async () => {
     render(<DataFlowCanvas activeSql="SELECT customer_id, SUM(sales_amount) as total_spent FROM demo_sales GROUP BY customer_id" />);
     const chooser = screen.getByRole('combobox', { name: '流程图布局' });
@@ -61,13 +68,25 @@ describe('DataFlowCanvas UI & Integration Tests', () => {
     expect(useWorkflowStore.getState().edges.map(e=>e.id)).toEqual(edges);
     await act(()=>useWorkflowStore.getState().setSqlLayoutMode('auto'));
   });
-  it('returns to a ready empty canvas for SQL that contains only comments', async () => {
-    await useWorkflowStore.getState().syncFromSql('-- editor guidance\n/* another header */', 'empty');
-    render(<DataFlowCanvas activeSql={'-- editor guidance\n/* another header */'} />);
-    expect(screen.getByText('执行路径画布就绪')).toBeInTheDocument();
-    expect(screen.queryByText('等待从 SQL 生成执行路径')).not.toBeInTheDocument();
-    expect(useWorkflowStore.getState().nodes).toHaveLength(0);
-    expect(useWorkflowStore.getState().syncStatus).toBe('idle');
+  it('returns to an idle split canvas for comment-only SQL and focuses the adjacent editor', async () => {
+    const comments = '-- editor guidance\n/* another header */';
+    const switchEditor = vi.fn();
+    const focusEditor = vi.fn();
+    window.addEventListener('focus_sql_editor', focusEditor);
+    try {
+      render(<DataFlowCanvas layoutMode="split" activeSql={comments} onSwitchToSqlEditor={switchEditor} />);
+      await screen.findByRole('heading', { name: '执行路径画布就绪' });
+      expect(screen.queryByText('等待从 SQL 生成执行路径')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '从 SQL 同步' })).toBeDisabled();
+      expect(useWorkflowStore.getState().nodes).toHaveLength(0);
+      expect(useWorkflowStore.getState().syncStatus).toBe('idle');
+
+      fireEvent.click(screen.getByRole('button', { name: '编辑 SQL' }));
+      expect(focusEditor).toHaveBeenCalledOnce();
+      expect(switchEditor).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('focus_sql_editor', focusEditor);
+    }
   });
 
   beforeEach(async () => {

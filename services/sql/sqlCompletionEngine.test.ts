@@ -164,6 +164,19 @@ describe('sqlCompletionEngine Unit Tests', () => {
       } as unknown as CompletionContext;
     }
 
+    it('keeps completion labels readable and inserts valid DuckDB identifiers', async () => {
+      const source = createSqlCompletionSource(() => ({
+        'probe table': [],
+        metrics: ['metric "value', 'select', 'count_1'].map(name => ({ name, type: 'INTEGER' })),
+      }));
+      const table = 'SELECT * FROM prob';
+      const tables = await source(createMockContext(table, table.length));
+      expect(tables?.options.find(o => o.label === 'probe table')?.apply).toBe('"probe table"');
+      const field = 'SELECT metrics.';
+      const fields = await source(createMockContext(field, field.length));
+      expect(fields?.options.map(o => o.apply)).toEqual(['"metric ""value"', '"select"', 'count_1']);
+    });
+
     it('provides dotted column completion when typing table_name.', async () => {
       const sql = 'SELECT users.';
       const context = createMockContext(sql, sql.length);

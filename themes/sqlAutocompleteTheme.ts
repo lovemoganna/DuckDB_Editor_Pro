@@ -27,13 +27,15 @@ export const sqlAutocompleteTheme: Extension = EditorView.theme({
     padding: '4px !important',
     minWidth: '260px !important',
     maxWidth: '520px !important',
-    maxHeight: '280px !important',
-    overflowY: 'auto !important',
+    // Only the list scrolls. CodeMirror positions the detail panel outside it.
+    overflow: 'visible !important',
     scrollbarWidth: 'thin !important',
     scrollbarColor: 'rgba(255, 255, 255, 0.18) transparent !important',
   },
 
   '.cm-tooltip-autocomplete > ul': {
+    maxHeight: 'min(24vh, 260px) !important',
+    overflowY: 'auto !important',
     fontFamily: `${FONT_FAMILY} !important`,
     margin: '0 !important',
     padding: '0 !important',
@@ -145,6 +147,14 @@ export const sqlAutocompleteTheme: Extension = EditorView.theme({
     fontSize: `${SQL_EDITOR_FONT_SIZE} !important`,
   },
 
+  // Keep the metadata accessible without repeating the leading type badge.
+  '.sql-kind-only .cm-completionDetail': {
+    position: 'absolute !important',
+    clipPath: 'inset(50%)',
+    width: '1px',
+    height: '1px',
+    overflow: 'hidden',
+  },
   '.cm-completionDetail': {
     fontFamily: `${FONT_FAMILY} !important`,
     fontSize: `${SQL_EDITOR_FONT_SIZE} !important`,

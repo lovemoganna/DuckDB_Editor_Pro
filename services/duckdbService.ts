@@ -1,3 +1,4 @@
+import { inspectionReadSet } from './workbench/sqlDebugger';
 import * as duckdb from '@duckdb/duckdb-wasm';
 import duckdb_wasm from '@duckdb/duckdb-wasm/dist/duckdb-eh.wasm?url';
 import duckdb_worker from '@duckdb/duckdb-wasm/dist/duckdb-browser-eh.worker.js?url';
@@ -9,7 +10,7 @@ import { workbookIO } from './workbookIO';
 import { allocateExcelTableNames } from './importTableNames';
 import { splitSqlStatements as splitScriptStatements } from './dataflow/sqlToWorkflowParser';
 import { stripSqlHeader } from './sqlScript';
-import { splitSqlScript } from './dataflow/sqlStructure';
+import { splitSqlScript, topLevelIndices } from './dataflow/sqlStructure';
 import { executeSqlScript, type ScriptExecutionContext } from './dataflow/sqlScriptExecution';
 import { requireAnalysisQuery } from './analysis/readQueryGuard';
 import {
@@ -21,6 +22,7 @@ import {
   type DuckDBWorkspaceSnapshot,
 } from './duckdbWorkspaceStorage';
 import { arrowTypeToDuckDBType } from '../utils/typeFormatter';
+import { booleanProbeSql, hasPackedBool8, needsMapTypes, repairPackedBooleans } from './duckdbBoolean';
 import {
   duckDBResultToRows,
   openWorkspaceDatabase,
@@ -94,6 +96,7 @@ class DuckDBService {
   private readConn: duckdb.AsyncDuckDBConnection | null = null;
   private isInitialized = false;
   private isLegacy = false;
+  private packedBool8 = false;
   private isPersistent = false;
   private storageMode: 'indexeddb' | 'opfs' | 'memory' = 'indexeddb';
   private persistenceError: string | null = null;
@@ -119,6 +122,9 @@ class DuckDBService {
   private databaseCatalog: DatabaseCatalog | null = null;
   private currentDatabaseName: string = MEMORY_DATABASE_NAME;
   private databaseContextRevision = 0;
+  private sqlDataRevision = 0;
+
+  getSqlDataRevision() { return this.sqlDataRevision; }
   private sqlTransactionOpen = false;
 
   private async checkpointPersistentCatalogs(): Promise<void> {
@@ -280,7 +286,7 @@ class DuckDBService {
   }
 
   private cleanDuckDBResult(result: any): any[] {
-    return duckDBResultToRows(result, value => {
+    return duckDBResultToRows(this.packedBool8 ? repairPackedBooleans(result) : result, value => {
       if (value == null) return null;
       // Preserve existing timestamps, binary cells and safe integer numbers.
       if (typeof value === 'bigint') {
@@ -361,6 +367,7 @@ class DuckDBService {
     if (!force && (this.isBatchExecuting || this.isVirtualBootstrapping)) {
       return;
     }
+    this.sqlDataRevision++;
     if (this.schemaChangeTimeout) {
       clearTimeout(this.schemaChangeTimeout);
     }
@@ -505,7 +512,8 @@ class DuckDBService {
       // --- VERSION CHECK ---
       let ver = "unknown";
       try {
-        const verRes = await this.conn.query('SELECT version() as v');
+        const verRes = await this.conn.query(booleanProbeSql);
+        this.packedBool8 = hasPackedBool8(verRes);
         ver = verRes.toArray()[0].toJSON().v;
         console.log(`[DuckDB] Kernel Version: ${ver}`);
       } catch (e) {
@@ -2014,20 +2022,20 @@ class DuckDBService {
     }
   }
 
-  async exportParquet(query: string, filename: string): Promise<Blob> {
-    if (!this.conn || !this.db) throw new Error("DB not ready");
-    const tempPath = `temp_${Date.now()}.parquet`;
-
-    // Execute COPY to virtual FS
-    await this.conn.query(`COPY (${query}) TO '${tempPath}' (FORMAT PARQUET)`);
-
-    // Read buffer from virtual FS
-    const buffer = await this.db.copyFileToBuffer(tempPath);
-
-    // Cleanup
-    await this.conn.query(`DROP TABLE IF EXISTS "${tempPath}"`);
-
-    return new Blob([buffer as any], { type: 'application/vnd.apache.parquet' });
+  async exportParquet(query: string, _filename: string): Promise<Blob> {
+    const sql = requireAnalysisQuery(query);
+    return this.runInQueue(async () => {
+      const { conn, db } = this;
+      if (!conn || !db) throw new Error("DB not ready");
+      const tempPath = `export_${crypto.randomUUID()}.parquet`;
+      try {
+        await conn.query(`COPY (\n${sql}\n) TO '${tempPath}' (FORMAT PARQUET)`);
+        const buffer = await db.copyFileToBuffer(tempPath);
+        return new Blob([new Uint8Array(buffer)], { type: 'application/vnd.apache.parquet' });
+      } finally {
+        await db.dropFile(tempPath).catch(() => undefined);
+      }
+    }, null);
   }
 
   // --- CRUD Helpers ---
@@ -3443,10 +3451,19 @@ class DuckDBService {
     }
   }
 
+  private async decodeResultTable(connection: duckdb.AsyncDuckDBConnection, sql: string, table: import('apache-arrow').Table) {
+    if (!this.packedBool8) return table;
+    if (!needsMapTypes(table)) return repairPackedBooleans(table);
+    const described = await connection.query(`DESCRIBE ${requireAnalysisQuery(sql)}`);
+    const types = described.toArray().map(row => String(row.column_type));
+    return repairPackedBooleans(table, types);
+  }
+
   async queryArrowZeroCopy(sql: string): Promise<any> {
     await this.waitForInit();
     if (!this.conn) throw new Error('Database not initialized');
-    return await this.conn.query(sql);
+    const result = await this.conn.query(sql);
+    return this.decodeResultTable(this.conn, sql, result);
   }
 
   async getBaseTables(): Promise<string[]> {
@@ -3855,7 +3872,14 @@ class DuckDBService {
         return { planText: 'Error explaining query: 执行计划仅支持单条 SQL，请选中一条语句；不会重放多语句脚本' };
       }
       if (detail) normalized = requireAnalysisQuery(normalized);
-      const res = await this.query(detail ? `EXPLAIN ANALYZE ${normalized}` : `EXPLAIN ${normalized}`);
+      let res;
+      if (detail) {
+        const result = await this.queryWithMetadata(`EXPLAIN ANALYZE ${normalized}`, undefined, normalized);
+        if (result.error) throw new Error(result.error);
+        res = result.rows;
+      } else {
+        res = await this.query(`EXPLAIN ${normalized}`);
+      }
       let physicalPlanText: string | undefined;
       for (const r of res) {
         const key = String(r.explain_key || '').toLowerCase();
@@ -3900,7 +3924,13 @@ class DuckDBService {
       let jsonPlan: any = null;
       let rawText = '';
       try {
-        rows = await this.query(explainSql);
+        if (analyze) {
+          const result = await this.queryWithMetadata(explainSql, undefined, normalized);
+          if (result.error) return { planText: '', error: result.error, isAnalyzed: false };
+          rows = result.rows;
+        } else {
+          rows = await this.query(explainSql);
+        }
         if (rows && rows.length > 0) {
           for (const r of rows) {
             const key = String(r.explain_key || '').toLowerCase();
@@ -3950,7 +3980,31 @@ class DuckDBService {
     }
   }
 
-  async queryWithMetadata(sql: string, scriptContext?: ScriptExecutionContext): Promise<QueryResult & { columnTypes: string[]; columnTypeMap: Record<string, string> }> {
+  private async verifyDebugReadSet(connection: duckdb.AsyncDuckDBConnection, readSet: ReturnType<typeof inspectionReadSet>) {
+    if (readSet.tables.length) {
+      const tables = this.cleanDuckDBResult(await connection.query(
+        "SELECT table_name FROM duckdb_tables() WHERE NOT internal"
+      ));
+      const views = this.cleanDuckDBResult(await connection.query("SELECT view_name FROM duckdb_views()"));
+      for (const name of readSet.tables) {
+        const bareName = name.split('.').at(-1)?.toLowerCase();
+        if (views.some(view => String(view.view_name).toLowerCase() === bareName)
+          || !tables.some(table => String(table.table_name).toLowerCase() === bareName)) {
+          throw new Error('只读调试仅支持物理表，无法确认来源：' + name);
+        }
+      }
+    }
+    if (readSet.calls.length) {
+      const custom = this.cleanDuckDBResult(await connection.query(
+        "SELECT function_name FROM duckdb_functions() WHERE NOT internal"
+      ));
+      if (custom.some(fn => readSet.calls.includes(String(fn.function_name).toUpperCase()))) {
+        throw new Error('只读调试不支持被自定义函数覆盖的内置函数');
+      }
+    }
+  }
+
+  async queryWithMetadata(sql: string, scriptContext?: ScriptExecutionContext, profileSourceSql?: string): Promise<QueryResult & { columnTypes: string[]; columnTypeMap: Record<string, string> }> {
     const startTime = performance.now();
     try {
       if (scriptContext || splitSqlScript(sql).length > 1) {
@@ -3958,21 +4012,43 @@ class DuckDBService {
           await this.waitForInit();
           if (!this.conn) throw new Error('Database not connected');
           const connection = this.conn;
+          const inspection = scriptContext?.inspectionSpan || scriptContext?.readOnly ? inspectionReadSet(sql) : undefined;
+          if (scriptContext?.expectedScope && !scriptContext.signal?.aborted) {
+            const [scope] = this.cleanDuckDBResult(await connection.query(
+              'SELECT current_database() AS catalog, current_schema() AS schema'
+            ));
+            if (scope?.catalog !== scriptContext.expectedScope.catalog || scope?.schema !== scriptContext.expectedScope.schema) {
+              throw new Error('数据库或 Schema 已切换，请重新执行当前阶段');
+            }
+          }
           let changed = false;
+          const explicitTransaction = splitSqlScript(sql).some(statement =>
+            ['BEGIN', 'START', 'COMMIT', 'ROLLBACK', 'ABORT'].includes(statement.tokens[0]?.upper));
           const execute = async (statement: string) => {
-            const head = splitSqlScript(statement)[0]?.tokens[0]?.upper;
+            if (inspection) {
+              await this.verifyDebugReadSet(connection, inspection);
+              if (scriptContext?.signal?.aborted || scriptContext?.validateScope?.() === false) {
+                throw new Error('检查已取消');
+              }
+            }
+            const tokens = splitSqlScript(statement)[0]?.tokens ?? [];
+            const head = tokens[0]?.upper;
+            const withWrite = head === 'WITH' && topLevelIndices(tokens).some(index =>
+              ['INSERT','UPDATE','DELETE','MERGE'].includes(tokens[index].upper));
             let executable = statement;
             const attach = statement.match(/^ATTACH\s+(?:DATABASE\s+)?(?:IF\s+NOT\s+EXISTS\s+)?['"]opfs:\/\/([A-Za-z0-9_]+)\.duckdb['"]/i);
             if (attach && this.storageMode === 'opfs') { await this.registerDomainOpfsHandles(attach[1]); executable = statement.replace(`opfs://${attach[1]}.duckdb`, `${attach[1]}.duckdb`); }
             const detach = statement.match(/^DETACH\s+(?:DATABASE\s+)?(?:IF\s+EXISTS\s+)?["`]?([A-Za-z_][\w]*)["`]?/i);
             if (detach && detach[1] !== MEMORY_DATABASE_NAME && detach[1] !== DEFAULT_SESSION_HUB_ALIAS) await connection.query(`CHECKPOINT ${quoteIdent(detach[1])}`);
             if (detach && this.readConn && this.readConn !== connection) await this.readConn.query(`USE ${MEMORY_DATABASE_NAME}`);
-            const arrowTable = await connection.query(executable);
+            const raw = await connection.query(executable);
+            const arrowTable = await this.decodeResultTable(connection, executable, raw);
             if (head === 'LOAD') this.dispatchExtensionLoaded();
             if (['BEGIN','START'].includes(head)) this.sqlTransactionOpen = true;
             if (['COMMIT','ROLLBACK','ABORT'].includes(head)) this.sqlTransactionOpen = false;
             if (detach) await this.releaseOpfsAttachHandles(detach[1]);
-            if (['CREATE','DROP','ALTER','INSERT','UPDATE','DELETE','COPY','MERGE','ATTACH','DETACH','USE','SET','COMMIT','ROLLBACK'].includes(head)) changed = true;
+            if (withWrite || ['CREATE','DROP','ALTER','INSERT','UPDATE','DELETE','COPY','MERGE','ATTACH','DETACH','USE','SET','TRUNCATE'].includes(head)
+              || (explicitTransaction && ['COMMIT','ROLLBACK','ABORT'].includes(head))) changed = true;
             const fields = arrowTable.schema?.fields || [], rows = this.cleanDuckDBResult(arrowTable);
             const columns = fields.map((f: any) => f.name), columnTypes = fields.map((f: any) => arrowTypeToDuckDBType(f.type) || 'VARCHAR');
             return { columns, columnTypes, columnTypeMap: Object.fromEntries(columns.map((c: string, i: number) => [c, columnTypes[i]])), rows, arrowTable, executionTime: performance.now() - startTime };
@@ -3983,7 +4059,17 @@ class DuckDBService {
           } finally {
             if (changed) {
               // Synchronize the reader to the writer only after the script releases its transaction.
-              try { const scope = this.cleanDuckDBResult(await connection.query('SELECT current_database() AS db, current_schema() AS sch'))[0]; if(scope?.db)this.currentDatabaseName=String(scope.db); if (this.readConn && this.readConn !== connection) await this.readConn.query(`USE ${quoteIdent(scope.db)}.${quoteIdent(scope.sch)}`); } catch { /* preserve the original execution error */ }
+              try {
+                const scope = this.cleanDuckDBResult(await connection.query('SELECT current_database() AS db, current_schema() AS sch'))[0];
+                if (scope?.db) {
+                  const catalog = String(scope.db);
+                  const schema = String(scope.sch);
+                  if (this.readConn && this.readConn !== connection) {
+                    await this.readConn.query(`USE ${quoteIdent(catalog)}.${quoteIdent(schema)}`);
+                  }
+                  if (catalog !== this.currentDatabaseName) this.dispatchDatabaseChanged(catalog, schema);
+                }
+              } catch { /* preserve the original execution error */ }
               if (!this.sqlTransactionOpen) await this.checkpointPersistentCatalogs();
               this.dispatchSchemaChanged(); this.scheduleCacheSave();
             }
@@ -4000,6 +4086,7 @@ class DuckDBService {
       await this.waitForInit();
       if (!this.conn) throw new Error("Database not connected");
       const arrowTable = await this.runInQueue(async () => {
+        if (profileSourceSql) await this.verifyDebugReadSet(this.conn!, inspectionReadSet(profileSourceSql));
         const result = await this.conn!.query(sql);
         const statements = splitSqlStatements(sql).map((statement) => statement.replace(/^\s*(?:(?:--[^\n]*\n)|(?:\/\*[\s\S]*?\*\/))*/g, '').trim());
         for (const statement of statements) {
@@ -4011,7 +4098,7 @@ class DuckDBService {
           await this.checkpointPersistentCatalogs();
           this.dispatchSchemaChanged();
         }
-        return result;
+        return this.decodeResultTable(this.conn!, sql, result);
       });
       const rows = this.cleanDuckDBResult(arrowTable);
       const executionTime = performance.now() - startTime;

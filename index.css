@@ -436,15 +436,54 @@ svg.lucide,
    Scoped to .sql-workbench so the rest of the app is untouched.
    ============================================================ */
 .sql-workbench {
-  --wb-text: 11px;
-  --wb-text-sm: 12px;
-  --wb-caption: 10px;
-  --wb-micro: 9px;
+  --wb-error-text: color-mix(in srgb, var(--monokai-pink) 68%, var(--monokai-fg));
+  --wb-text: 12px;
+  --wb-text-sm: 13px;
+  --wb-caption: 11px;
+  --wb-micro: 10px;
+  --wb-icon: 15px;
   --wb-radius: var(--radius-md);
   --wb-radius-sm: var(--radius-sm);
   font-size: var(--wb-text);
   line-height: 1.45;
   color: var(--monokai-fg);
+}
+
+/* Keep the stroke and optical size consistent across Lucide actions.
+   Charts, document illustrations and the editor's own SVGs retain their sizing. */
+:is(.sql-workbench, .wb-sql-popup) :is(button, [role="tab"], .wb-panel-header) svg.lucide {
+  flex-shrink: 0;
+  stroke-width: 1.8;
+}
+.sql-workbench :is(button, [role="tab"], .wb-panel-header) svg.lucide:is(.w-3, .w-3\.5) {
+  width: var(--wb-icon);
+  height: var(--wb-icon);
+}
+:is(.sql-workbench, .wb-sql-popup) :is(button, select, [role="separator"]):focus-visible {
+  outline: 2px solid var(--monokai-cyan);
+  outline-offset: -2px;
+}
+.sql-workbench button:disabled {
+  cursor: not-allowed;
+}
+/* The resource tree also appears in a portalled drawer. */
+.wb-tree-action { opacity: 0; }
+.wb-tree-action:focus-visible { opacity: 1; }
+@media (hover: none) {
+  .wb-tree-action { opacity: 1; }
+}
+@media (max-width: 639px) {
+  /* Keep transient feedback clear of SQL pagination and the status bar. */
+  body:has(.sql-workbench) .toast-stack {
+    inset: max(8px, env(safe-area-inset-top)) 8px auto 8px;
+    align-items: center;
+    flex-direction: column;
+  }
+  .sql-workbench {
+    --wb-icon: 14px;
+    --wb-text: 11px;
+    --wb-caption: 10px;
+  }
 }
 
 .sql-workbench .text-xs {
@@ -497,6 +536,112 @@ svg.lucide,
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--monokai-fg);
+}
+.sql-workbench .wb-panel-header button {
+  min-width: 24px;
+  min-height: 24px;
+}
+
+/* The editor owns scrolling. Keep the search controls reachable even in a short split. */
+.sql-workbench .cm-panels:has(.wb-search-host) {
+  flex-shrink: 0;
+  max-height: calc(100% - 32px);
+  overflow: auto;
+  background: var(--monokai-sidebar);
+  border-color: var(--monokai-border);
+}
+.sql-workbench .cm-editor .cm-searchMatch {
+  background: color-mix(in srgb, var(--monokai-cyan) 16%, var(--monokai-bg));
+  box-shadow: inset 0 -1px var(--monokai-cyan);
+}
+.sql-workbench .cm-editor .cm-searchMatch,
+.sql-workbench .cm-editor .cm-searchMatch * { color: var(--monokai-fg); }
+.sql-workbench .cm-editor .cm-searchMatch-selected {
+  background: var(--monokai-yellow);
+  box-shadow: none;
+}
+.sql-workbench .cm-editor .cm-searchMatch-selected,
+.sql-workbench .cm-editor .cm-searchMatch-selected * { color: var(--monokai-bg); }
+.wb-search-host { container: sql-find / inline-size; }
+.wb-sql-search {
+  display: grid;
+  grid-template-columns: minmax(0, min(46%, 28rem)) minmax(0, 1fr);
+  align-items: center;
+  gap: 5px 10px;
+  padding: 7px 12px;
+  color: var(--monokai-fg);
+  font: 12px/1.4 var(--font-sans);
+}
+.wb-search-field, .wb-search-actions { display: flex; align-items: center; min-width: 0; }
+.wb-search-field {
+  gap: 7px;
+  padding: 0 8px;
+  min-height: 30px;
+  border-radius: var(--wb-radius-sm);
+  border: 1px solid var(--monokai-border);
+  background: var(--monokai-bg);
+  color: var(--monokai-comment);
+}
+.wb-search-field:focus-within { border-color: var(--monokai-cyan); color: var(--monokai-cyan); }
+.wb-search-field:has([aria-invalid=true]) { border-color: var(--monokai-yellow); }
+.wb-search-field > span { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.wb-search-field textarea {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  resize: none;
+  overflow: hidden;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--monokai-fg);
+  font: 12px/22px var(--font-sql-editor);
+}
+.wb-search-field textarea::placeholder { color: var(--monokai-comment); }
+.wb-search-actions { gap: 3px; }
+.wb-search-actions button {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: var(--wb-radius-sm);
+  color: var(--monokai-fg-muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.wb-search-actions button:has(svg) { padding: 0; }
+.wb-search-actions button svg { width: 16px; height: 16px; }
+.wb-search-actions button:enabled:hover { background: var(--monokai-hover); color: var(--monokai-fg); }
+.wb-search-actions button[aria-pressed=true] {
+  background: color-mix(in srgb, var(--monokai-cyan) 14%, transparent);
+  color: var(--monokai-cyan);
+}
+.wb-search-actions button:disabled { opacity: .5; }
+@container sql-find (max-width: 435px) {
+  .wb-sql-search { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* The query area can be much narrower than the desktop when both panels are open. */
+.wb-result-header { container: result-header / inline-size; }
+@container result-header (min-width: 440px) and (max-width: 1450px) {
+  .wb-result-views { flex: 1 1 465px; gap: 6px; }
+  .wb-result-search { flex: 1 1 128px; max-width: 22rem; }
+  .wb-result-actions { gap: 4px 6px; }
+}
+@container result-header (min-width: 570px) and (max-width: 865px) {
+  .wb-result-actions { column-gap: 4px; }
+  .wb-result-actions .wb-result-link { padding-inline: 6px; }
+  .wb-result-actions .wb-result-link > span { display: none; }
+}
+@container result-header (min-width: 570px) and (max-width: 735px) {
+  .wb-result-actions .wb-layout-options { padding-left: 0; border: none; }
+  .wb-layout-options button { padding-inline: 5px; min-height: 28px; }
+  .wb-layout-options button > span { display: none; }
+}
+@container result-header (min-width: 570px) and (max-width: 650px) {
+  .wb-result-actions > :first-child > button { padding-inline: 4px; gap: 4px; }
 }
 
 .sql-workbench .wb-kbd {
@@ -707,7 +852,19 @@ svg.lucide,
   background-color: transparent !important;
 }
 .overflow-auto .result-data-grid tbody tr:hover td {
-  background-color: transparent !important;
+  background-color: color-mix(in srgb, var(--monokai-accent) 6%, transparent) !important;
+}
+.sql-workbench .result-data-grid {
+  font-variant-numeric: tabular-nums;
+}
+.sql-workbench .result-data-grid td[tabindex] {
+  /* Leave the sticky column heading and row number clear when moving by key. */
+  scroll-margin-block-start: 44px;
+  scroll-margin-inline-start: 48px;
+}
+.sql-workbench .result-data-grid td[tabindex]:focus-visible {
+  outline: 2px solid var(--monokai-cyan);
+  outline-offset: -2px;
 }
 
 /* ============================================================
@@ -721,7 +878,7 @@ svg.lucide,
   padding: 1px 6px;
   border-radius: 4px;
   font-family: var(--font-mono);
-  font-size: 8.5px;
+  font-size: 10px;
   line-height: 12px;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -739,6 +896,9 @@ svg.lucide,
   background-color: rgba(166, 226, 46, 0.14) !important;
   color: var(--monokai-accent) !important;
   border-color: rgba(166, 226, 46, 0.35) !important;
+}
+[data-theme="light"] .sql-workbench .sql-type-badge-numeric {
+  color: color-mix(in srgb, var(--monokai-accent) 80%, var(--monokai-fg)) !important;
 }
 .sql-type-badge-text {
   background-color: rgba(102, 217, 239, 0.14) !important;

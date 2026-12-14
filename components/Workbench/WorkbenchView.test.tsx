@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkbenchView } from './WorkbenchView';
 import { useAppStore } from '../../hooks/store/useAppStore';
@@ -41,12 +41,17 @@ describe('WorkbenchView BRD v1.0 & Ultimate Mockup Architecture', () => {
   };
 
   it('consumes the home new-query intent once after workspace restoration', async () => {
-    const savedWorkspace = vi.spyOn(dbService, 'getDomainSetting').mockResolvedValue(null);
+    let finishRestore!: (value: null) => void;
+    const restoring = new Promise<null>(resolve => { finishRestore = resolve; });
+    const savedWorkspace = vi.spyOn(dbService, 'getDomainSetting').mockReturnValue(restoring);
     useAppStore.getState().setPendingNewQuery(true);
     try {
       const view = render(<WorkbenchView {...defaultProps}/>);
       expect(useAppStore.getState().pendingNewQuery).toBe(true);
-      const queryTab = await screen.findByRole('tab', { name: /查询 2/ });
+      expect(screen.queryByRole('textbox', { name: 'SQL 查询编辑器' })).toBeNull();
+      expect(screen.getByText('正在准备查询…')).toBeTruthy();
+      await act(async () => { finishRestore(null); await restoring; });
+      const queryTab = screen.getByRole('tab', { name: /查询 2/ });
       expect(queryTab).toHaveAttribute('aria-selected', 'true');
       expect(useAppStore.getState().pendingNewQuery).toBe(false);
       view.rerender(<WorkbenchView {...defaultProps}/>);
@@ -71,15 +76,15 @@ describe('WorkbenchView BRD v1.0 & Ultimate Mockup Architecture', () => {
 
     // 2. SQL Workspace & MECE Action Toolbar
     expect(screen.getAllByText('query_1.sql').length).toBeGreaterThan(0);
-    expect(screen.getByText('运行')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '运行语句', exact: true })).toBeTruthy();
     expect(screen.getByRole('button', { name: '停止' })).toBeTruthy();
     expect(screen.getByText('格式化')).toBeTruthy();
     expect(screen.getByText('流程图')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'AI 解释' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'AI 分析' })).toBeTruthy();
-    // 运行选中 / 执行计划 live under Run menu (no duplicate primary buttons)
+    // Script execution, stepping and explain are available in the Run menu.
     fireEvent.click(screen.getByRole('button', { name: '更多执行选项' }));
-    expect(screen.getByText('运行选中')).toBeTruthy();
+    expect(screen.getByText('下一步')).toBeTruthy();
     expect(screen.getAllByText('执行计划').length).toBeGreaterThan(0);
 
     // 3. Result Section & Subtabs

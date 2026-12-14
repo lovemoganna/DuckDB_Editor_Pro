@@ -585,6 +585,15 @@ const OntologyPanelContent: React.FC<{
   const [modelingWizardOpen, setModelingWizardOpen] = useState(false);
   const [modelingScope, setModelingScope] = useState<{ catalog: string; schema: string }>();
   const [reasoningCatalogOpen, setReasoningCatalogOpen] = useState(false);
+  const { objectTypes, objects, linkTypes, links, actions } = rawState ?? {};
+  const reasoningSource = useMemo(() => ({
+    activeTemplateId,
+    objectTypes,
+    objects,
+    linkTypes,
+    links,
+    actions,
+  }), [activeTemplateId, objectTypes, objects, linkTypes, links, actions]);
   const [deductionWorkbenchOpen, setDeductionWorkbenchOpen] = useState(false);
   const [hopLimit, setHopLimit] = useState<'1' | '2' | '3' | 'all'>('2');
   const ontologyHopRef = useRef(hopLimit);
@@ -1156,7 +1165,7 @@ const OntologyPanelContent: React.FC<{
         />
       )}
       {reasoningCatalogOpen && (
-        <OntologyReasoningCatalogEditor source={{ ...state, activeTemplateId }} onClose={() => setReasoningCatalogOpen(false)} />
+        <OntologyReasoningCatalogEditor source={reasoningSource} onClose={() => setReasoningCatalogOpen(false)} />
       )}
       {deductionWorkbenchOpen && (
         <div className="fixed inset-0 z-[9999] bg-black/80 p-6 backdrop-blur-sm">

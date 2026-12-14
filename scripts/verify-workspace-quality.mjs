@@ -115,7 +115,7 @@ try {
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
   await page.getByRole('button', { name: '新建查询', exact: true }).click();
   await page.getByRole('toolbar', { name: 'SQL 工作区工具栏' }).waitFor();
-  assert.ok(await page.getByTitle('编辑器字号 13px').count());
+  assert.ok(await page.getByTitle('编辑器字号 10px').count());
   const editor = page.getByRole('textbox', {name:'SQL 查询编辑器',exact:true});
   await editor.waitFor();
   const dataPanel = page.getByRole('button', { name: '数据源', exact: true });

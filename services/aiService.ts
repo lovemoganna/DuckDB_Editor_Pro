@@ -4,6 +4,7 @@ import type { ColumnAiProfile, ColumnsAiProfileResult, ColumnProfileInput } from
 import { AIValidator, AIStage } from './aiValidator';
 import { PromptBuilder } from './PromptBuilder';
 import { duckDBService } from './duckdbService';
+import { aiConfigStore } from './aiConfigStore';
 
 export type AIProvider = 'google' | 'groq' | 'openai' | 'claude' | 'ollama' | 'lmstudio';
 
@@ -117,19 +118,10 @@ class AIService {
     }
 
     private getConfig(): AIConfig {
-        const storedProvider = (localStorage.getItem('duckdb_ai_provider') as AIProvider) || 'google';
-        const provider: AIProvider = ['google', 'groq', 'openai', 'claude', 'ollama', 'lmstudio'].includes(storedProvider) ? storedProvider : 'google';
-        const apiKey = localStorage.getItem('duckdb_ai_api_key') || import.meta.env.VITE_API_KEY || (provider === 'ollama' ? 'ollama' : provider === 'lmstudio' ? 'lm-studio' : '');
-        const rawBaseUrl = localStorage.getItem('duckdb_ai_base_url') || (provider === 'ollama' ? 'http://127.0.0.1:11434' : provider === 'lmstudio' ? 'http://127.0.0.1:1234/v1' : '');
+        const { provider, apiKey: sessionKey, baseUrl: savedBaseUrl, model } = aiConfigStore.getConfig();
+        const apiKey = sessionKey || import.meta.env.VITE_API_KEY || (provider === 'ollama' ? 'ollama' : provider === 'lmstudio' ? 'lm-studio' : '');
+        const rawBaseUrl = savedBaseUrl || (provider === 'ollama' ? 'http://127.0.0.1:11434' : provider === 'lmstudio' ? 'http://127.0.0.1:1234/v1' : '');
         const baseUrl = (provider === 'ollama' || provider === 'lmstudio') ? preferIpv4Loopback(rawBaseUrl) : rawBaseUrl;
-        const defaultModel = provider === 'google' ? 'gemini-2.0-flash-exp'
-            : provider === 'claude' ? 'claude-sonnet-4-20250514'
-            : provider === 'openai' ? 'gpt-4o'
-            : provider === 'ollama' ? 'llama3.2'
-            : provider === 'lmstudio' ? 'qwen2.5-coder-7b-instruct'
-            : 'llama-3.3-70b-versatile';
-        const model = localStorage.getItem('duckdb_ai_model') || defaultModel;
-
         return { provider, apiKey, baseUrl, model };
     }
 
@@ -654,8 +646,9 @@ class AIService {
         suggestionRationale: string;
     }> {
         const schema = options?.schemaContext ?? (await this.resolveSchemaContext());
-        const resultSummary = this.summarizeQueryResult(options?.queryResult);
-        const prompt = PromptBuilder.buildSqlAnalyzePrompt(sql, schema, resultSummary);
+        const duckDbError = options?.queryResult?.error;
+        const resultSummary = duckDbError ? undefined : this.summarizeQueryResult(options?.queryResult);
+        const prompt = PromptBuilder.buildSqlAnalyzePrompt(sql, schema, resultSummary, duckDbError);
         return await this.robustCall<any>('sql_analyze', prompt, PromptBuilder.CORE_ENGINE_SYSTEM, true, 2, options?.onChunk);
     }
 

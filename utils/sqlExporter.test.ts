@@ -3,6 +3,15 @@ import { exportCsv, exportJson, exportMarkdown, sanitizeCsvFormula } from './sql
 import type { QueryResult } from '../types';
 
 describe('sqlExporter & formula sanitization', () => {
+  it('preserves signed numbers and nested values while protecting formula-like text', async () => {
+    const csv = await exportCsv({
+      columns: ['n', 'price', 'tag', 'info', 'items', 'formula'],
+      columnTypes: ['INT', 'DECIMAL(8,2)', 'VARCHAR', 'STRUCT', 'LIST', 'DOUBLE'],
+      rows: [{ n: -12, price: '-10.10', tag: '-123', info: { label: 'A,B' }, items: [2n, null], formula: '-1+2' }],
+      executionTime: 1,
+    }).text();
+    expect(csv.split('\n')[1]).toBe(`"-12","-10.10","'-123","{""label"":""A,B""}","[""2"",null]","'-1+2"`);
+  });
   it('correctly detects and prefixes sensitive formula characters', () => {
     expect(sanitizeCsvFormula('=SUM(A1:A10)')).toBe("'=SUM(A1:A10)");
     expect(sanitizeCsvFormula('+12345')).toBe("'+12345");

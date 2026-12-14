@@ -9,6 +9,7 @@
  */
 
 import { createTheme } from '@uiw/codemirror-themes';
+import { monokaiInit } from '@uiw/codemirror-theme-monokai';
 import { tags as t } from '@lezer/highlight';
 import { EditorView } from '@codemirror/view';
 import type { Extension } from '@codemirror/state';
@@ -32,6 +33,13 @@ export const EDITOR_THEMES: EditorThemeMeta[] = [
   { id: 'monokai-emerald', label: 'Monokai Emerald', preview: { bg: '#1e1f1c', keyword: '#ff3b30', fn: '#30d158', string: '#ffcc00' } },
   { id: 'monokai-dracula', label: 'Monokai Dracula', preview: { bg: '#1e1f1c', keyword: '#ff79c6', fn: '#50fa7b', string: '#f1fa8c' } },
 ];
+
+// Keep the same readable keywords and numbers in the editor and SQL previews.
+export const darkEditorTheme = monokaiInit({ styles: [
+  { tag: [t.keyword, t.operator, t.operatorKeyword], color: '#ff80ab' },
+  { tag: t.number, color: '#c19bff' },
+  { tag: t.comment, color: 'var(--monokai-comment)' },
+] });
 
 /** Shared light syntax palette; follows the same semantic tokens as the workbench. */
 export const lightEditorTheme = createTheme({

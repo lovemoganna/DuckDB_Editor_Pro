@@ -49,6 +49,24 @@ describe('OntologyReasoningCatalogEditor', () => {
     inferenceMocks.saveWorkspace.mockResolvedValue(undefined);
   });
 
+  it('keeps saving unavailable on load failure and allows retrying from the dialog', async () => {
+    mocks.loadCatalog.mockRejectedValueOnce(new Error('目录暂不可用'));
+    render(<OntologyReasoningCatalogEditor source={{}} onClose={vi.fn()} />);
+
+    expect(screen.getByRole('status')).toHaveTextContent('正在加载推演定义');
+    const save = screen.getByRole('button', { name: '校验并保存' });
+    expect(save).toBeDisabled();
+    expect(await screen.findByRole('alert')).toHaveTextContent('目录暂不可用');
+    expect(save).toBeDisabled();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '重试加载' }));
+    expect(await screen.findByLabelText('Ontology 世界变化定义 JSON')).toBeEnabled();
+    expect(save).toBeEnabled();
+    expect(mocks.loadCatalog).toHaveBeenCalledTimes(2);
+    expect(mocks.saveCatalog).not.toHaveBeenCalled();
+  });
+
   it('validates and persists structured definitions from the Ontology module', async () => {
     const onClose = vi.fn();
     render(<OntologyReasoningCatalogEditor source={{ objectTypes: [], objects: [], linkTypes: [], links: [], actions: [] }} onClose={onClose} />);

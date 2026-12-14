@@ -19,6 +19,7 @@
 
 import type { CompletionContext, CompletionResult, Completion, CompletionSource } from '@codemirror/autocomplete';
 import { duckDBService } from '../duckdbService';
+import { quoteIdent } from '../databaseCatalog';
 import { defaultDuckDbVocabulary, inDuckDbTypePosition, inSqlLiteralOrComment, type DuckDbVocabulary } from './duckdbDialect';
 
 export interface TableColumn {
@@ -46,7 +47,7 @@ const SQL_CLAUSE_KEYWORDS = new Set([
  *   - WITH cte AS (...)
  */
 export function extractTableAliases(sqlText: string): Record<string, string> {
-  const aliases: Record<string, string> = {};
+  const aliases: Record<string, string> = Object.create(null);
 
   // 1. CTE expressions: WITH cte_name AS (...)
   const cteRegex = /\bwith\s+([a-zA-Z0-9_]+)\s+as\s*\(/gi;
@@ -110,7 +111,7 @@ export function resolveTableKey(
   const lowerIdent = identifier.toLowerCase();
   
   // 1. Check if identifier is an alias
-  const mapped = aliases[lowerIdent];
+  const mapped = Object.hasOwn(aliases, lowerIdent) ? aliases[lowerIdent] : undefined;
   const targetName = (mapped || identifier).toLowerCase();
 
   // 2. Direct match or dot-suffix match in schemaTree
@@ -134,6 +135,9 @@ export function resolveTableKey(
  * Builds a context-intelligent, schema-aware CodeMirror 6 CompletionSource.
  */
 export function createSqlCompletionSource(getSchemaTree: () => SchemaTree, vocabulary: DuckDbVocabulary = defaultDuckDbVocabulary): CompletionSource {
+  const reserved = new Set(vocabulary.reserved.map(name => name.toLowerCase()));
+  const identifierText = (name: string) =>
+    /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !reserved.has(name.toLowerCase()) ? name : quoteIdent(name);
   return async (context: CompletionContext): Promise<CompletionResult | null> => {
     const schemaTree = getSchemaTree();
     const doc = context.state.doc;
@@ -159,6 +163,7 @@ export function createSqlCompletionSource(getSchemaTree: () => SchemaTree, vocab
         const columns = schemaTree[matchedTableKey];
         const options: Completion[] = columns.map((col, idx) => ({
           label: col.name,
+          apply: identifierText(col.name),
           type: 'property', // Styled with green [COL] badge in sqlAutocompleteTheme
           detail: col.type,
           boost: 100 - idx * 0.1, // Highest priority
@@ -182,6 +187,7 @@ export function createSqlCompletionSource(getSchemaTree: () => SchemaTree, vocab
           const shortName = t.split('.').slice(1).join('.');
           return {
             label: shortName,
+            apply: identifierText(shortName),
             type: 'class', // Styled with cyan [TBL] badge
             detail: 'TABLE',
             boost: 90,
@@ -221,6 +227,7 @@ export function createSqlCompletionSource(getSchemaTree: () => SchemaTree, vocab
 
       options.push({
         label: tableKey,
+        apply: identifierText(tableKey),
         type: 'class', // [TBL]
         detail: 'TABLE',
         boost: isAfterTableKeyword ? 95 : 25, // Strong boost when after FROM/JOIN
@@ -233,6 +240,7 @@ export function createSqlCompletionSource(getSchemaTree: () => SchemaTree, vocab
         const shortName = tableKey.substring(dotIdx + 1);
         options.push({
           label: shortName,
+          apply: identifierText(shortName),
           type: 'class',
           detail: 'TABLE',
           boost: isAfterTableKeyword ? 94 : 24,
@@ -256,6 +264,7 @@ export function createSqlCompletionSource(getSchemaTree: () => SchemaTree, vocab
               addedCols.add(key);
               options.push({
                 label: col.name,
+                apply: identifierText(col.name),
                 type: 'property', // [COL]
                 detail: `${col.type} · ${resolvedKey}`,
                 boost: 65,
@@ -274,6 +283,7 @@ export function createSqlCompletionSource(getSchemaTree: () => SchemaTree, vocab
             addedCols.add(key);
             options.push({
               label: col.name,
+              apply: identifierText(col.name),
               type: 'property',
               detail: col.type,
               boost: 20,
@@ -381,7 +391,7 @@ class SqlSchemaCache {
     const stillCurrent = () => generation === this.generation && duckDBService.getRuntimeInfo().currentDatabase === catalog;
 
     try {
-      const tree: SchemaTree = {};
+      const tree: SchemaTree = Object.create(null);
 
       // Approach 1: Fast batch query on information_schema.columns
       try {

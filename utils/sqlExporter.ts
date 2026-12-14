@@ -14,6 +14,7 @@
  */
 
 import type { QueryResult, SqlTab } from '../types';
+import { isNumericResultType } from './typeFormatter';
 
 /** Options for CSV export. */
 export interface CsvExportOptions {
@@ -59,14 +60,21 @@ export interface MarkdownExportOptions {
 export function exportCsv(result: QueryResult, options: CsvExportOptions = {}): Blob {
   const { bom = true, columns, sanitizeFormulas = true } = options;
   const cols = columns ?? result.columns;
-  const header = cols.map(c => `"${String(c).replace(/"/g, '""')}"`).join(',');
+  const header = cols.map(c => `"${(sanitizeFormulas ? sanitizeCsvFormula(c) : c).replace(/"/g, '""')}"`).join(',');
+  const numeric = new Set(result.columns.filter((c, i) =>
+    isNumericResultType(result.columnTypeMap?.[c] ?? result.columnTypes?.[i])));
 
   const rows = result.rows.map(r =>
     cols.map(c => {
       const v = r[c];
       if (v === null || v === undefined) return '';
-      let s = typeof v === 'bigint' ? v.toString() : String(v);
-      if (sanitizeFormulas) {
+      let s = typeof v === 'object' && !(v instanceof Date)
+        ? JSON.stringify(v, (_, cell) => typeof cell === 'bigint' ? cell.toString() : cell)
+        : String(v);
+      // Lossless DECIMAL and large integers can arrive as strings. Exempt
+      // only genuine numbers, never formula-like text in a numeric column.
+      const numericText = numeric.has(c) && /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(s);
+      if (sanitizeFormulas && typeof v === 'string' && !numericText) {
         s = sanitizeCsvFormula(s);
       }
       return `"${s.replace(/"/g, '""')}"`;

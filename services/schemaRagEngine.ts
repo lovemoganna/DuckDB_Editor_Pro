@@ -41,7 +41,7 @@ function tokenize(text: string): string[] {
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .replace(/[_./-]+/g, ' ')
     .toLowerCase();
-  const groups = normalized.match(/[a-z0-9]+|[\u4e00-\u9fff]+/g) ?? [];
+  const groups: string[] = normalized.match(/[a-z0-9]+|[\u4e00-\u9fff]+/g) ?? [];
   const tokens: string[] = [];
 
   groups.forEach(group => {

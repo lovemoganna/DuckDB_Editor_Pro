@@ -13,7 +13,9 @@ describe('ImportWizard Studio UI/UX & Lifecycle tests', () => {
     const close = vi.fn();
     const view = render(<ImportWizard isOpen onClose={close} onImportComplete={vi.fn()} onRefreshTables={vi.fn()} />);
     const dialog = screen.getByRole('dialog', {name: '数据导入'});
-    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(screen.getByLabelText('选择本地文件')).toHaveFocus();
+    expect(screen.getByRole('button', {name: '本地文件', pressed: true})).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('待选择数据');
     const last = screen.getByRole('button', {name: '取消'});
     last.focus(); fireEvent.keyDown(last, {key: 'Tab'});
     expect(dialog.contains(document.activeElement)).toBe(true);

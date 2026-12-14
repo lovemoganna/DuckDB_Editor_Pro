@@ -93,7 +93,7 @@ export const ConfirmDialogProvider: React.FC<{ children: React.ReactNode }> = ({
         icon={variant === 'info' ? Info : AlertTriangle}
         iconColor={variant === 'danger' ? 'text-monokai-pink' : variant === 'warning' ? 'text-monokai-yellow' : 'text-monokai-accent'}
         footer={<>
-          <ActionButton autoFocus onClick={() => handleClose(false)}>{options.cancelText || '取消'}</ActionButton>
+          <ActionButton data-overlay-autofocus onClick={() => handleClose(false)}>{options.cancelText || '取消'}</ActionButton>
           <ActionButton variant={variant === 'info' ? 'primary' : variant} onClick={() => handleClose(true)}>{options.confirmText || '确认'}</ActionButton>
         </>}
       >
