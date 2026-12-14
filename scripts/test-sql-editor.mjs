@@ -183,4 +183,3 @@ try {
   console.log('PASS history focus, undo and immediate execution')
   assert.deepEqual(errors,[])
 } finally { await browser.close() }
-

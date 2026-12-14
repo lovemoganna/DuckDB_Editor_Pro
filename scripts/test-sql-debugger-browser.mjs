@@ -9,6 +9,7 @@ try {
   const page=await browser.newPage({viewport:{width:1440,height:900}});
   const failures=[];
   page.on('pageerror',error=>failures.push(error.message));
+  await page.route('https://fonts.loli.net/**', route => route.abort());
   await page.goto(base,{waitUntil:'commit'});
   await page.getByRole('button',{name:'新建查询',exact:true}).first().click({timeout:60000});
   const editor=page.getByRole('textbox',{name:'SQL 查询编辑器',exact:true});
@@ -86,7 +87,7 @@ try {
   await waitStage('第 3 行 · SQL · 跳过');
   assert.equal(await cell(812).count(),0);
   await page.locator('.cm-sql-failed').first().waitFor();
-  assert.match(await page.getByTitle('失败阶段在编辑器中的起始行').textContent(),/2/);
+  assert.match(await page.getByRole('button',{name:'定位到编辑器第 2 行',exact:true}).textContent(),/2/);
   await page.screenshot({path:`${out}/04-duckdb-error.png`,animations:'disabled'});
   await page.getByRole('button',{name:'AI 智能修复建议',exact:true}).click();
   await page.getByTestId('ai-tab-analyze').waitFor();
@@ -259,13 +260,16 @@ try {
   assert.match(await stages.locator('option:checked').textContent(),/CTE saved · 成功/);
   await page.screenshot({path:`${out}/07-opfs-reload.png`,animations:'disabled'});
   const queryTabs = page.getByRole('tablist', { name: 'SQL 查询标签页' });
-  assert.equal(await queryTabs.getByRole('tab', { name: /查询 2/, selected: true }).count(), 1);
+  const activeQuery = page.getByRole('tab', { name: /查询 2/, selected: true });
+  assert.equal(await activeQuery.count(), 1);
+  assert.ok((await queryTabs.getAttribute('aria-owns')).split(' ').includes(await activeQuery.getAttribute('id')));
   assert.equal(await editor.textContent(), inspectionSql);
-  await queryTabs.getByRole('tab', { name: /query_1.sql/ }).click();
+  await page.getByRole('tab', { name: /query_1.sql/ }).click();
   await page.waitForFunction(expected =>
     document.querySelector('[aria-label="SQL 查询编辑器"]')?.textContent === expected,
     savedDraft.replaceAll('\n', ''),
   );
+  await page.locator('#sql-workspace-data-panel').getByText('debugger_saved',{exact:true}).first().hover();
   await page.getByRole('button',{name:'在数据流画布中定位表 debugger_saved',exact:true}).click();
   await page.getByRole('tab',{name:'数据流',exact:true,selected:true}).waitFor();
   await page.getByRole('button',{name:'全库表与视图血缘',exact:true,pressed:true}).waitFor();

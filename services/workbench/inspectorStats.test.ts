@@ -32,4 +32,3 @@ describe('loaded column statistics', () => {
     expect(stats('INTEGER', 1, 1).histogramBars).toEqual([100]);
   });
 });
-

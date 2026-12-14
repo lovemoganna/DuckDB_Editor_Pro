@@ -936,10 +936,14 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     if (panels.compact) setOpen('left', false);
   };
 
-  const handleInsertTableName = useCallback((tableName: string) => {
-    window.dispatchEvent(new CustomEvent('insert_sql_text', { detail: { text: `${quoteIdent(tableName)} ` } }));
-    toastService.info(`已插入名称 "${tableName}" 到编辑器`);
-  }, []);
+  const insertIntoEditor = React.useRef<((text: string) => boolean) | null>(null);
+  const handleInsertTableName = (tableName: string) => {
+    if (!insertIntoEditor.current?.(quoteIdent(tableName))) {
+      toastService.error('请先打开可编辑的 SQL 查询');
+      return;
+    }
+    if (panels.compact) setOpen('left', false);
+  };
 
   const handleExportCsv = () => {
     if (!displayedQueryResult?.rows?.length) return;
@@ -1122,6 +1126,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         {/* Center Column: SQL Workspace + Result Explorer */}
         <div className="flex flex-1 min-w-0 h-full flex-col overflow-hidden relative">
           <SqlWorkspacePanel
+            insertTextRef={insertIntoEditor}
             preparingQuery={loadedCatalog !== activeCatalog || pendingNewQuery || Boolean(pendingSql?.trim())}
             panelControls={{
               left: <WorkspacePanelToggle ref={panels.leftTrigger} id={leftPanelId} label="数据源" side="left" open={open.left} onClick={() => setOpen('left', !open.left)} />,

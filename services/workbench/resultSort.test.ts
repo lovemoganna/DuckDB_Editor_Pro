@@ -16,4 +16,3 @@ describe('DuckDB result ordering', () => {
     expect(compareResultValues('10', '2', 'VARCHAR')).toBeLessThan(0);
   });
 });
-

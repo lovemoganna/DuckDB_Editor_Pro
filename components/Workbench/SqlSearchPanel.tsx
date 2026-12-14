@@ -132,4 +132,3 @@ function SqlSearchPanel({ view, state }: SearchPanel) {
     </>}
   </div>;
 }
-

@@ -54,6 +54,23 @@ describe('DataExplorerPanel One-Click Clear & Deletion', () => {
     expect(screen.queryByText('old_domain_table')).not.toBeInTheDocument();
   });
 
+  it('filters registered files, reveals collapsed matches and keeps bulk actions out of searches', async () => {
+    render(<DataExplorerPanel onRefreshTables={vi.fn()} tables={[]} />);
+    await screen.findByText('sample.parquet');
+    const files = screen.getByRole('button', { name: /^文件与远程源/ });
+    fireEvent.click(files);
+    const input = screen.getByRole('textbox', { name: '搜索表、视图、文件' });
+    fireEvent.change(input, { target: { value: '  PARQUET ' } });
+    expect(screen.getByText('sample.parquet')).toBeVisible();
+    expect(screen.queryByTitle(/一键清空/)).toBeNull();
+    fireEvent.change(input, { target: { value: 'missing' } });
+    expect(screen.queryByText('sample.parquet')).toBeNull();
+    expect(screen.getByText('未找到匹配项')).toBeVisible();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(files).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByTitle('一键清空文件与远程源')).toBeInTheDocument();
+  });
+
   it('renders all 5 asset sections with clear buttons', async () => {
     render(<DataExplorerPanel onRefreshTables={vi.fn()} tables={['users', 'orders']} />);
 

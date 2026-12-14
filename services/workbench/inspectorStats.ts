@@ -91,4 +91,3 @@ export function summarizeInspectorColumn(rows: Record<string, unknown>[], column
     ticks: summary?.ticks ?? [],
   };
 }
-

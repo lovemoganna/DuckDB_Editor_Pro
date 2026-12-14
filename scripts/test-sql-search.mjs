@@ -122,4 +122,3 @@ try {
   console.log('PASS literal replacement executed in DuckDB')
   assert.deepEqual(errors,[])
 } finally {await browser.close()}
-

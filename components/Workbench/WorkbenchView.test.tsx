@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkbenchView } from './WorkbenchView';
 import { useAppStore } from '../../hooks/store/useAppStore';
 import { dbService } from '../../services/dbService';
@@ -13,6 +13,21 @@ vi.mock('react-chartjs-2', () => ({
   Line: () => <div data-testid="mock-line-chart" />,
   Scatter: () => <div data-testid="mock-scatter-chart" />,
 }));
+
+// CodeMirror measures text on the next animation frame. jsdom has no layout.
+const needsRangeLayout = !Range.prototype.getClientRects;
+beforeAll(() => {
+  if (needsRangeLayout) Object.defineProperties(Range.prototype, {
+    getClientRects: { configurable: true, value: () => [] },
+    getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
+  });
+});
+afterAll(() => {
+  if (needsRangeLayout) {
+    Reflect.deleteProperty(Range.prototype, 'getClientRects');
+    Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect');
+  }
+});
 
 beforeEach(() => {
   vi.spyOn(dbService, 'getDomainSetting').mockResolvedValue(null);
@@ -70,7 +85,7 @@ describe('WorkbenchView BRD v1.0 & Ultimate Mockup Architecture', () => {
     view.rerender(<WorkbenchView {...defaultProps}/>);
     expect(screen.queryByText('查询 3')).toBeNull();
     fireEvent.click(screen.getByRole('tab', { name: /saved.sql/ }));
-    await waitFor(() => expect(editor).toHaveTextContent('SELECT 408'));
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'SQL 查询编辑器' })).toHaveTextContent('SELECT 408'));
   });
 
   it('keeps a saved draft intact when loading fails and restores it on retry', async () => {

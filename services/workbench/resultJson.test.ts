@@ -28,4 +28,3 @@ describe('SQL JSON cell presentation', () => {
     }
   });
 });
-

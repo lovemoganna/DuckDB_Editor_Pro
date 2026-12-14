@@ -290,6 +290,8 @@ export default defineConfig({
   server: {
     port: 5173,
     host: true,
+    // Historical QA snapshots can contain entire builds and linked dependencies.
+    watch: { ignored: ['**/output/**', '**/dist/**', '**/dist-*/**'] },
   },
   build: {
     outDir: 'dist',

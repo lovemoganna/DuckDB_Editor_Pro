@@ -227,7 +227,7 @@ async function main() {
       expression: `(async () => {
         const { useUiTheme } = await import('/DuckDB_Editor_Pro/services/uiTheme.ts');
         useUiTheme.getState().setTheme('light');
-        
+
         const coreBtn = Array.from(document.querySelectorAll('button')).find(b => (b.innerText || '').includes('工程核心'));
         if (coreBtn) coreBtn.click();
       })()`,

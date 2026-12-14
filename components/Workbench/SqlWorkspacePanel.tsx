@@ -108,6 +108,7 @@ export interface SqlQueryTab {
 }
 
 interface SqlWorkspacePanelProps {
+  insertTextRef?: React.Ref<(text: string) => boolean>;
   preparingQuery?: boolean;
   panelControls?: { left: React.ReactNode; right: React.ReactNode };
   tabs: SqlQueryTab[];
@@ -205,6 +206,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
   onTriggerAiExplain,
   onTriggerAiAnalyze,
   panelControls,
+  insertTextRef,
   preparingQuery,
   onCursorChange,
 }) => {
@@ -292,6 +294,18 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
   const [copiedSql, setCopiedSql] = useState<boolean>(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const cmRef = useRef<ReactCodeMirrorRef>(null);
+  React.useImperativeHandle(insertTextRef, () => (text: string) => {
+    const view = cmRef.current?.view;
+    if (!view || view.state.readOnly || !view.dom.isConnected) return false;
+    closeCompletion(view);
+    view.dispatch({
+      ...view.state.replaceSelection(text),
+      scrollIntoView: true,
+      userEvent: 'input.insert',
+    });
+    view.focus();
+    return true;
+  }, []);
   const runMenuRef = useRef<HTMLDivElement>(null);
   const historyPopoverRef = useRef<HTMLDivElement>(null);
   const flowchartMenuRef = useRef<HTMLDivElement>(null);

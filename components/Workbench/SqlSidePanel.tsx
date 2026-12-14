@@ -90,4 +90,3 @@ export function SqlSidePanel({ children, ...props }: Props) {
     </WorkspaceSidePanel>
   );
 }
-

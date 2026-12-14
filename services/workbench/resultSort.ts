@@ -24,4 +24,3 @@ export function compareResultValues(a: unknown, b: unknown, type: string) {
   if (exactType.test(type)) return compareExact(String(a), String(b));
   return String(a).localeCompare(String(b));
 }
-

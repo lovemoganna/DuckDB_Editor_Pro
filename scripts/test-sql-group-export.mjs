@@ -117,5 +117,3 @@ try {
   console.log('PASS keyboard group shortcut on text-only schema')
   assert.deepEqual(errors,[])
 }finally{await browser.close()}
-
-

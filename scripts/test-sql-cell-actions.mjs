@@ -118,5 +118,3 @@ try {
   assert.deepEqual(errors,[]);
   console.log('PASS nested STRUCT, LIST and MAP predicates');
 } finally { await browser.close(); }
-
-

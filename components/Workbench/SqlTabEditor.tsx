@@ -49,4 +49,3 @@ export const SqlTabEditor = React.forwardRef<ReactCodeMirrorRef, Props>(
     />{panel}</>;
   },
 );
-

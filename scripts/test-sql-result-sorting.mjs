@@ -117,5 +117,3 @@ try {
   assert.deepEqual(errors,[])
   console.log('PASS long query tab, keyboard menu, responsive positioning')
 }finally{await browser.close()}
-
-

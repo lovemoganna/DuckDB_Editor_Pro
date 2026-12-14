@@ -27,4 +27,3 @@ export function indentResultJson(text: string): string {
     }
   });
 }
-

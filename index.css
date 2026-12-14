@@ -467,6 +467,15 @@ svg.lucide,
   cursor: not-allowed;
 }
 /* The resource tree also appears in a portalled drawer. */
+/* Give names the full row until the pointer or keyboard reaches an action. */
+@media (hover: hover) {
+  .wb-relation:not(:hover):not(:has(button:focus)) .wb-tree-action {
+    position: absolute;
+    pointer-events: none;
+  }
+  .wb-relation:is(:hover, :has(button:focus)) .wb-tree-action { opacity: 1; }
+  .wb-relation:is(:hover, :has(button:focus)) .wb-row-count { display: none; }
+}
 .wb-tree-action { opacity: 0; }
 .wb-tree-action:focus-visible { opacity: 1; }
 @media (hover: none) {

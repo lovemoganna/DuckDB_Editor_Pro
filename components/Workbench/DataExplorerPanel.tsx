@@ -105,7 +105,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
   onInsertTableName,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
-  const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({
+  const [browseSections, setExpandedSections] = useState<Record<string, boolean>>({
     databaseRoot: true,
     mainSchema: true,
     tables: true,
@@ -201,7 +201,25 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
     };
   }, [contextMenu]);
 
+  const query = searchTerm.trim().toLowerCase();
+  const searching = query.length > 0;
+  const [collapsedMatches, setCollapsedMatches] = useState<Set<string>>(new Set());
+  const isExpanded = (section: string) => searching ? !collapsedMatches.has(section) : browseSections[section];
+  const updateSearch = (value: string) => {
+    setSearchTerm(value);
+    setCollapsedMatches(new Set());
+  };
+
   const toggleSection = (section: string) => {
+    if (searching) {
+      setCollapsedMatches(previous => {
+        const next = new Set(previous);
+        if (next.has(section)) next.delete(section);
+        else next.add(section);
+        return next;
+      });
+      return;
+    }
     setExpandedSections(prev => ({ ...prev, [section]: !prev[section] }));
   };
 
@@ -264,30 +282,34 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
 
   const filteredTables = useMemo(() => {
     const rawList = metadataLoaded ? dbTables : (dbTables.length > 0 ? dbTables : tables.filter(t => !t.startsWith('v_') && !t.startsWith('view_')));
-    if (!searchTerm.trim()) return rawList;
-    return rawList.filter(t => t.toLowerCase().includes(searchTerm.toLowerCase().trim()));
-  }, [metadataLoaded, dbTables, tables, searchTerm]);
+    if (!query) return rawList;
+    return rawList.filter(t => t.toLowerCase().includes(query));
+  }, [metadataLoaded, dbTables, tables, query]);
 
   const filteredViews = useMemo(() => {
     const rawList = metadataLoaded ? dbViews : (dbViews.length > 0 ? dbViews : tables.filter(t => t.startsWith('v_') || t.startsWith('view_')));
-    if (!searchTerm.trim()) return rawList;
-    return rawList.filter(v => v.toLowerCase().includes(searchTerm.toLowerCase().trim()));
-  }, [metadataLoaded, dbViews, tables, searchTerm]);
+    if (!query) return rawList;
+    return rawList.filter(v => v.toLowerCase().includes(query));
+  }, [metadataLoaded, dbViews, tables, query]);
 
   const filteredMacros = useMemo(() => {
-    if (!searchTerm.trim()) return dbMacros;
-    return dbMacros.filter(m => m.toLowerCase().includes(searchTerm.toLowerCase().trim()));
-  }, [dbMacros, searchTerm]);
+    if (!query) return dbMacros;
+    return dbMacros.filter(m => m.toLowerCase().includes(query));
+  }, [dbMacros, query]);
+
+  const filteredFiles = useMemo(() =>
+    query ? dbFiles.filter(file => file.name.toLowerCase().includes(query)) : dbFiles,
+  [dbFiles, query]);
 
   const filteredRemoteSources = useMemo(() => {
-    if (!searchTerm.trim()) return remoteSources;
-    return remoteSources.filter(s => s.name.toLowerCase().includes(searchTerm.toLowerCase().trim()));
-  }, [remoteSources, searchTerm]);
+    if (!query) return remoteSources;
+    return remoteSources.filter(s => s.name.toLowerCase().includes(query));
+  }, [remoteSources, query]);
 
   const filteredRecentItems = useMemo(() => {
-    if (!searchTerm.trim()) return recentItems;
-    return recentItems.filter(r => r.toLowerCase().includes(searchTerm.toLowerCase().trim()));
-  }, [recentItems, searchTerm]);
+    if (!query) return recentItems;
+    return recentItems.filter(r => r.toLowerCase().includes(query));
+  }, [recentItems, query]);
 
   const qualified = (name: string) => [databaseName, schemaName, name].map(quoteIdent).join('.');
   const queryTable = (name: string) => onQueryTable?.(`SELECT * FROM ${qualified(name)} LIMIT 100;`);
@@ -592,6 +614,9 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
     }
   };
 
+  const objectCount = filteredTables.length + filteredViews.length + filteredMacros.length;
+  const fileCount = filteredFiles.length + filteredRemoteSources.length;
+  const matchCount = objectCount + fileCount + filteredRecentItems.length;
   const activeTableName = selectedObjectRef?.objectName || currentTable || (tables.length > 0 ? tables[0] : '');
 
   return (
@@ -646,9 +671,17 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
             aria-label="搜索表、视图、文件"
             type="text"
             value={searchTerm}
-            onChange={e => setSearchTerm(e.target.value)}
-            placeholder="搜索表、视图、文件..."
-            className="w-full h-7 bg-monokai-surface border border-monokai-border focus:border-monokai-fg/40 rounded-md px-2 pl-7 pr-6 text-xs text-monokai-fg placeholder:text-monokai-comment focus:outline-none transition-colors"
+            onChange={e => updateSearch(e.target.value)}
+            aria-keyshortcuts="Control+P Meta+P"
+            onKeyDown={e => {
+              if (e.key === 'Escape' && searchTerm && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                e.stopPropagation();
+                updateSearch('');
+              }
+            }}
+            placeholder="搜索表、视图、文件…"
+            className="w-full h-7 bg-monokai-surface border border-monokai-border focus:border-monokai-cyan rounded-md px-2 pl-7 pr-6 text-xs text-monokai-fg placeholder:text-monokai-comment focus:outline-none transition-colors"
           />
           {searchTerm && (
             <button
@@ -726,55 +759,64 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
 
       {/* 2. Object Tree Structure */}
       <div className="flex-1 overflow-y-auto py-2 px-2 text-[11px] font-mono space-y-3 custom-scrollbar">
+        {searching && (
+          <div role="status" className="flex items-center justify-between px-1 text-xs font-sans text-monokai-fg-muted">
+            {matchCount ? <>找到 {matchCount} 项</> : '未找到匹配项'}
+            <span className="text-monokai-comment">Esc 清空搜索</span>
+          </div>
+        )}
         {/* Database: memory (当前) */}
-        <div>
-          <div
+        <div hidden={searching && objectCount === 0}>
+          <button type="button"
+            aria-expanded={isExpanded('databaseRoot')}
             onClick={() => toggleSection('databaseRoot')}
-            className="flex items-center gap-1.5 px-1 py-1 text-[11px] font-medium text-monokai-fg cursor-pointer hover:bg-monokai-surface rounded"
+            className="flex min-h-6 w-full items-center gap-1.5 px-1 py-1 text-[11px] font-medium text-monokai-fg cursor-pointer hover:bg-monokai-surface rounded"
           >
-            {expandedSections.databaseRoot ? (
+            {isExpanded('databaseRoot') ? (
               <ChevronDown className="w-3.5 h-3.5 text-monokai-comment" />
             ) : (
               <ChevronRight className="w-3.5 h-3.5 text-monokai-comment" />
             )}
             <Database className="w-3.5 h-3.5 text-monokai-yellow" />
-            <span>{databaseName}</span>
+            <span className="truncate" title={databaseName}>{databaseName}</span>
             <span className="text-[10px] text-monokai-green font-sans font-normal">(当前)</span>
-          </div>
+          </button>
 
-          {expandedSections.databaseRoot && (
-            <div className="pl-3.5 pr-1 py-0.5 space-y-2 border-l border-monokai-border-subtle ml-2 mt-1">
+          {isExpanded('databaseRoot') && (
+            <div className="pl-2 pr-1 py-0.5 space-y-2 border-l border-monokai-border-subtle ml-2 mt-1">
               {/* Schema: main */}
               <div>
-                <div
+                <button type="button"
+                  aria-expanded={isExpanded('mainSchema')}
                   onClick={() => toggleSection('mainSchema')}
-                  className="flex items-center gap-1.5 px-1 py-0.5 text-[11px] font-medium text-monokai-fg-muted cursor-pointer hover:bg-monokai-surface rounded"
+                  className="flex min-h-6 w-full items-center gap-1.5 px-1 py-0.5 text-[11px] font-medium text-monokai-fg-muted cursor-pointer hover:bg-monokai-surface rounded"
                 >
-                  {expandedSections.mainSchema ? (
+                  {isExpanded('mainSchema') ? (
                     <ChevronDown className="w-3 h-3 text-monokai-comment" />
                   ) : (
                     <ChevronRight className="w-3 h-3 text-monokai-comment" />
                   )}
                   <span className="font-sans text-monokai-comment">main</span>
-                </div>
+                </button>
 
-                {expandedSections.mainSchema && (
-                  <div className="pl-3 py-1 space-y-2.5">
+                {isExpanded('mainSchema') && (
+                  <div className="pl-2 py-1 space-y-2.5">
                     {/* 表 (Tables) */}
-                    <div>
+                    <div hidden={searching && filteredTables.length === 0}>
                       <div className="flex items-center justify-between px-1 py-0.5 text-[11px] text-monokai-fg-muted font-sans group/header">
-                        <div
+                        <button type="button"
+                          aria-expanded={isExpanded('tables')}
                           onClick={() => toggleSection('tables')}
-                          className="flex items-center gap-1 cursor-pointer hover:text-monokai-fg flex-1 min-w-0"
+                          className="flex min-h-6 items-center gap-1 cursor-pointer hover:text-monokai-fg flex-1 min-w-0"
                         >
-                          {expandedSections.tables ? (
+                          {isExpanded('tables') ? (
                             <ChevronDown className="w-3 h-3 text-monokai-comment" />
                           ) : (
                             <ChevronRight className="w-3 h-3 text-monokai-comment" />
                           )}
                           <TableIcon className="w-3 h-3 text-monokai-yellow" />
                           <span>表 ({filteredTables.length})</span>
-                        </div>
+                        </button>
                         <div className="flex items-center gap-0.5">
                           <button
                             type="button"
@@ -792,7 +834,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                           >
                             <Plus className="w-3.5 h-3.5" />
                           </button>
-                          {filteredTables.length > 0 && (
+                          {!searching && filteredTables.length > 0 && (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -809,8 +851,8 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                         </div>
                       </div>
 
-                      {expandedSections.tables && (
-                        <div className="pl-3 space-y-0.5 mt-1">
+                      {isExpanded('tables') && (
+                        <div className="pl-1 space-y-0.5 mt-1">
                           {filteredTables.map(tableName => {
                             const isSelected = activeTableName === tableName;
                             const count = liveRowCounts[tableName] ?? null;
@@ -822,10 +864,10 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                                 onClick={() => handleTableClick(tableName)}
                                 onDoubleClick={() => handleTableDoubleClick(tableName)}
                                 tabIndex={0} aria-keyshortcuts="Shift+F10" aria-description="Enter 查询，Shift+F10 打开操作"
-                  onKeyDown={e => handleContextMenu(e, tableName, 'table')}
-                  onContextMenu={e => handleContextMenu(e, tableName, 'table')}
+                                onKeyDown={e => handleContextMenu(e, tableName, 'table')}
+                                onContextMenu={e => handleContextMenu(e, tableName, 'table')}
                                 title="单击查看列画像 · 双击查询前 100 行"
-                                className={`group flex h-[28px] items-center justify-between px-2 rounded-md cursor-pointer transition-colors ${
+                                className={`wb-relation relative group flex h-[28px] items-center justify-between px-2 rounded-md cursor-pointer transition-colors ${
                                   isSelected
                                     ? 'bg-monokai-elevated text-monokai-fg font-medium'
                                     : 'hover:bg-monokai-surface text-monokai-fg-muted hover:text-monokai-fg'
@@ -833,10 +875,10 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                               >
                                 <div className="flex items-center gap-2 min-w-0 flex-1">
                                   <TableIcon className={`w-3.5 h-3.5 shrink-0 ${isSelected ? 'text-monokai-yellow' : 'text-monokai-comment'}`} />
-                                  <span className="truncate">{tableName}</span>
+                                  <span className="truncate" title={tableName}>{tableName}</span>
                                 </div>
                                 <div className="flex items-center gap-1 shrink-0">
-                                  <span title="引擎估算行数；精确结果请执行 COUNT(*)" className={`text-[10px] font-mono tabular-nums ${isSelected ? 'text-monokai-fg' : 'text-monokai-comment group-hover:text-monokai-fg-muted'}`}>
+                                  <span title="引擎估算行数；精确结果请执行 COUNT(*)" className={`wb-row-count text-[10px] font-mono tabular-nums ${isSelected ? 'text-monokai-fg' : 'text-monokai-comment group-hover:text-monokai-fg-muted'}`}>
                                     {count === null ? formatted : `约 ${formatted}`}
                                   </span>
                                   <button
@@ -859,14 +901,10 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                                     type="button"
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      if (onInsertTableName) {
-                                        onInsertTableName(tableName);
-                                      } else {
-                                        window.dispatchEvent(new CustomEvent('insert_sql_text', { detail: { text: `"${tableName}" ` } }));
-                                        toastService.info(`已插入表名 "${tableName}" 到编辑器`);
-                                      }
+                                      onInsertTableName?.(tableName);
                                     }}
                                     className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-cyan hover:bg-monokai-cyan/15 transition-all cursor-pointer shrink-0 ml-0.5"
+                                    disabled={!onInsertTableName}
                                     title={`插入表名 "${tableName}" 到当前 SQL 编辑器`}
                                     aria-label={`插入表名 ${tableName}`}
                                   >
@@ -905,21 +943,22 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                     </div>
 
                     {/* 视图 (Views) */}
-                    <div>
+                    <div hidden={searching && filteredViews.length === 0}>
                       <div className="flex items-center justify-between px-1 py-0.5 text-[11px] text-monokai-fg-muted font-sans group/header">
-                        <div
+                        <button type="button"
+                          aria-expanded={isExpanded('views')}
                           onClick={() => toggleSection('views')}
-                          className="flex items-center gap-1 cursor-pointer hover:text-monokai-fg flex-1 min-w-0"
+                          className="flex min-h-6 items-center gap-1 cursor-pointer hover:text-monokai-fg flex-1 min-w-0"
                         >
-                          {expandedSections.views ? (
+                          {isExpanded('views') ? (
                             <ChevronDown className="w-3 h-3 text-monokai-comment" />
                           ) : (
                             <ChevronRight className="w-3 h-3 text-monokai-comment" />
                           )}
                           <Layers className="w-3 h-3 text-monokai-cyan" />
                           <span>视图 ({filteredViews.length})</span>
-                        </div>
-                        {filteredViews.length > 0 && (
+                        </button>
+                        {!searching && filteredViews.length > 0 && (
                           <button
                             type="button"
                             onClick={(e) => {
@@ -935,8 +974,8 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                         )}
                       </div>
 
-                      {expandedSections.views && (
-                        <div className="pl-3 space-y-0.5 mt-1">
+                      {isExpanded('views') && (
+                        <div className="pl-1 space-y-0.5 mt-1">
                           {filteredViews.map(viewName => {
                             const isSelected = activeTableName === viewName;
                             return (
@@ -945,9 +984,9 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                                 onClick={() => handleTableClick(viewName)}
                                 onDoubleClick={() => handleTableDoubleClick(viewName)}
                                 tabIndex={0} aria-keyshortcuts="Shift+F10" aria-description="Enter 查询，Shift+F10 打开操作"
-                  onKeyDown={e => handleContextMenu(e, viewName, 'view')}
-                  onContextMenu={e => handleContextMenu(e, viewName, 'view')}
-                                className={`group flex h-[28px] items-center justify-between px-2 rounded-md cursor-pointer transition-colors ${
+                                onKeyDown={e => handleContextMenu(e, viewName, 'view')}
+                                onContextMenu={e => handleContextMenu(e, viewName, 'view')}
+                                className={`wb-relation relative group flex h-[28px] items-center justify-between px-2 rounded-md cursor-pointer transition-colors ${
                                   isSelected
                                     ? 'bg-monokai-elevated text-monokai-fg font-medium'
                                     : 'hover:bg-monokai-surface text-monokai-fg-muted hover:text-monokai-fg'
@@ -955,7 +994,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                               >
                                 <div className="flex items-center gap-2 min-w-0 flex-1">
                                   <Layers className={`w-3.5 h-3.5 shrink-0 ${isSelected ? 'text-monokai-cyan' : 'text-monokai-comment'}`} />
-                                  <span className="truncate">{viewName}</span>
+                                  <span className="truncate" title={viewName}>{viewName}</span>
                                 </div>
                                 <div className="flex items-center gap-1 shrink-0">
                                   <button
@@ -978,14 +1017,10 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                                     type="button"
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      if (onInsertTableName) {
-                                        onInsertTableName(viewName);
-                                      } else {
-                                        window.dispatchEvent(new CustomEvent('insert_sql_text', { detail: { text: `"${viewName}" ` } }));
-                                        toastService.info(`已插入视图名 "${viewName}" 到编辑器`);
-                                      }
+                                      onInsertTableName?.(viewName);
                                     }}
                                     className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-cyan hover:bg-monokai-cyan/15 transition-all cursor-pointer shrink-0 ml-0.5"
+                                    disabled={!onInsertTableName}
                                     title={`插入视图名 "${viewName}" 到当前 SQL 编辑器`}
                                     aria-label={`插入视图名 ${viewName}`}
                                   >
@@ -1024,21 +1059,22 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                     </div>
 
                     {/* 宏 (Macros) */}
-                    <div>
+                    <div hidden={searching && filteredMacros.length === 0}>
                       <div className="flex items-center justify-between px-1 py-0.5 text-[11px] text-monokai-fg-muted font-sans group/header">
-                        <div
+                        <button type="button"
+                          aria-expanded={isExpanded('macros')}
                           onClick={() => toggleSection('macros')}
-                          className="flex items-center gap-1 cursor-pointer hover:text-monokai-fg flex-1 min-w-0"
+                          className="flex min-h-6 items-center gap-1 cursor-pointer hover:text-monokai-fg flex-1 min-w-0"
                         >
-                          {expandedSections.macros ? (
+                          {isExpanded('macros') ? (
                             <ChevronDown className="w-3 h-3 text-monokai-comment" />
                           ) : (
                             <ChevronRight className="w-3 h-3 text-monokai-comment" />
                           )}
                           <Code className="w-3 h-3 text-monokai-orange" />
                           <span>宏 (Macros) ({filteredMacros.length})</span>
-                        </div>
-                        {filteredMacros.length > 0 && (
+                        </button>
+                        {!searching && filteredMacros.length > 0 && (
                           <button
                             type="button"
                             onClick={(e) => {
@@ -1054,8 +1090,8 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                         )}
                       </div>
 
-                      {expandedSections.macros && (
-                        <div className="pl-3 space-y-0.5 mt-1">
+                      {isExpanded('macros') && (
+                        <div className="pl-1 space-y-0.5 mt-1">
                           {filteredMacros.map(macroName => (
                             <div
                               key={macroName}
@@ -1091,21 +1127,22 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
         </div>
 
         {/* 文件与远程源 (Files & Remote Sources) */}
-        <div>
+        <div hidden={searching && fileCount === 0}>
           <div className="flex items-center justify-between px-1 py-1 text-[11px] font-semibold text-monokai-fg-muted uppercase font-sans group/header">
-            <div
+            <button type="button"
+              aria-expanded={isExpanded('files')}
               onClick={() => toggleSection('files')}
-              className="flex items-center gap-1.5 cursor-pointer hover:text-monokai-fg flex-1 min-w-0"
+              className="flex min-h-6 items-center gap-1.5 cursor-pointer hover:text-monokai-fg flex-1 min-w-0"
             >
-              {expandedSections.files ? (
+              {isExpanded('files') ? (
                 <ChevronDown className="w-3 h-3 text-monokai-comment" />
               ) : (
                 <ChevronRight className="w-3 h-3 text-monokai-comment" />
               )}
               <Cloud className="w-3.5 h-3.5 text-monokai-cyan" />
-              <span>文件与远程源 ({dbFiles.length + filteredRemoteSources.length})</span>
-            </div>
-            {(dbFiles.length > 0 || filteredRemoteSources.length > 0) && (
+              <span>文件与远程源 ({fileCount})</span>
+            </button>
+            {!searching && fileCount > 0 && (
               <button
                 type="button"
                 onClick={(e) => {
@@ -1121,8 +1158,8 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
             )}
           </div>
 
-          {expandedSections.files && (
-            <div className="pl-3 space-y-0.5 mt-1 font-mono text-[11px]">
+          {isExpanded('files') && (
+            <div className="pl-1 space-y-0.5 mt-1 font-mono text-[11px]">
               {filteredRemoteSources.map(source => (
                 <div
                   key={source.name}
@@ -1149,7 +1186,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                 </div>
               ))}
 
-              {dbFiles.map(file => (
+              {filteredFiles.map(file => (
                 <div
                   key={file.name}
                   onClick={() => onQueryTable?.(`SELECT * FROM ${quoteLiteral(file.name)} LIMIT 100;`)}
@@ -1184,21 +1221,22 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
         </div>
 
         {/* 最近打开 (Recent) */}
-        <div>
+        <div hidden={searching && filteredRecentItems.length === 0}>
           <div className="flex items-center justify-between px-1 py-1 text-[11px] font-semibold text-monokai-fg-muted uppercase font-sans group/header">
-            <div
+            <button type="button"
+              aria-expanded={isExpanded('recent')}
               onClick={() => toggleSection('recent')}
-              className="flex items-center gap-1.5 cursor-pointer hover:text-monokai-fg flex-1 min-w-0"
+              className="flex min-h-6 items-center gap-1.5 cursor-pointer hover:text-monokai-fg flex-1 min-w-0"
             >
-              {expandedSections.recent ? (
+              {isExpanded('recent') ? (
                 <ChevronDown className="w-3 h-3 text-monokai-comment" />
               ) : (
                 <ChevronRight className="w-3 h-3 text-monokai-comment" />
               )}
               <Clock className="w-3.5 h-3.5 text-monokai-orange" />
               <span>最近打开 ({filteredRecentItems.length})</span>
-            </div>
-            {filteredRecentItems.length > 0 && (
+            </button>
+            {!searching && filteredRecentItems.length > 0 && (
               <button
                 type="button"
                 onClick={(e) => {
@@ -1214,8 +1252,8 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
             )}
           </div>
 
-          {expandedSections.recent && (
-            <div className="pl-3 space-y-0.5 mt-1 font-mono text-[11px]">
+          {isExpanded('recent') && (
+            <div className="pl-1 space-y-0.5 mt-1 font-mono text-[11px]">
               {filteredRecentItems.map(item => (
                 <div
                   key={item}
