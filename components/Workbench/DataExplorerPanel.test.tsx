@@ -71,6 +71,26 @@ describe('DataExplorerPanel One-Click Clear & Deletion', () => {
     expect(screen.getByTitle('一键清空文件与远程源')).toBeInTheDocument();
   });
 
+  it('reads columns only when expanded and retries errors without selecting or querying a table', async () => {
+    const schema = vi.spyOn(duckDBService, 'getTableSchema')
+      .mockRejectedValueOnce(new Error('busy'))
+      .mockResolvedValueOnce([{ name: 'order id', type: 'INTEGER' }]);
+    const select = vi.fn();
+    const query = vi.fn();
+    const insert = vi.fn();
+    render(<DataExplorerPanel tables={[]} onRefreshTables={vi.fn()} onSelectTable={select}
+      onQueryTable={query} onInsertTableName={insert} />);
+    const expand = await screen.findByRole('button', { name: '展开字段 orders' });
+    expect(schema).not.toHaveBeenCalled();
+    fireEvent.click(expand);
+    fireEvent.click(await screen.findByText('字段加载失败，点击重试'));
+    expect(schema).toHaveBeenCalledWith('"duckdb_manager_workspace"."main"."orders"');
+    fireEvent.click(await screen.findByRole('button', { name: '插入字段 order id' }));
+    expect(insert).toHaveBeenCalledWith('order id');
+    expect(select).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+  });
+
   it('renders all 5 asset sections with clear buttons', async () => {
     render(<DataExplorerPanel onRefreshTables={vi.fn()} tables={['users', 'orders']} />);
 

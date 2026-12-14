@@ -1,5 +1,6 @@
 import { createPortal } from 'react-dom';
 import { quoteIdent, quoteLiteral } from '../../services/databaseCatalog';
+import { RelationBranch } from './RelationBranch';
 import { moveMenuFocus } from './menuFocus';
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
@@ -164,6 +165,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
+  const [schemaRevision, setSchemaRevision] = useState(0);
   const metadataGeneration = useRef(0);
 
   // Focus search shortcut Ctrl+P
@@ -235,6 +237,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
         duckDBService.getMacros().catch(() => []),
       ]);
       if (!stillCurrent()) return;
+      setSchemaRevision(generation);
       setDbTables(realBaseTables);
       setDbViews(realViews);
       setDbMacros(realMacros || []);
@@ -278,7 +281,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
   useEffect(() => {
     void loadDatabaseMetadata();
     return () => { metadataGeneration.current += 1; };
-  }, [tables, databaseName]);
+  }, [tables, databaseName, schemaName]);
 
   const filteredTables = useMemo(() => {
     const rawList = metadataLoaded ? dbTables : (dbTables.length > 0 ? dbTables : tables.filter(t => !t.startsWith('v_') && !t.startsWith('view_')));
@@ -796,7 +799,7 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                   ) : (
                     <ChevronRight className="w-3 h-3 text-monokai-comment" />
                   )}
-                  <span className="font-sans text-monokai-comment">main</span>
+                  <span className="font-sans text-monokai-comment">{schemaName}</span>
                 </button>
 
                 {isExpanded('mainSchema') && (
@@ -859,83 +862,85 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                             const formatted = formatRowCount(count);
 
                             return (
-                              <div
-                                key={tableName}
-                                onClick={() => handleTableClick(tableName)}
-                                onDoubleClick={() => handleTableDoubleClick(tableName)}
-                                tabIndex={0} aria-keyshortcuts="Shift+F10" aria-description="Enter 查询，Shift+F10 打开操作"
-                                onKeyDown={e => handleContextMenu(e, tableName, 'table')}
-                                onContextMenu={e => handleContextMenu(e, tableName, 'table')}
-                                title="单击查看列画像 · 双击查询前 100 行"
-                                className={`wb-relation relative group flex h-[28px] items-center justify-between px-2 rounded-md cursor-pointer transition-colors ${
-                                  isSelected
-                                    ? 'bg-monokai-elevated text-monokai-fg font-medium'
-                                    : 'hover:bg-monokai-surface text-monokai-fg-muted hover:text-monokai-fg'
-                                }`}
-                              >
-                                <div className="flex items-center gap-2 min-w-0 flex-1">
-                                  <TableIcon className={`w-3.5 h-3.5 shrink-0 ${isSelected ? 'text-monokai-yellow' : 'text-monokai-comment'}`} />
-                                  <span className="truncate" title={tableName}>{tableName}</span>
+                              <RelationBranch key={qualified(tableName)} name={tableName} qualified={qualified(tableName)}
+                                revision={schemaRevision} insert={onInsertTableName}>
+                                <div
+                                  onClick={() => handleTableClick(tableName)}
+                                  onDoubleClick={() => handleTableDoubleClick(tableName)}
+                                  tabIndex={0} aria-keyshortcuts="Shift+F10" aria-description="左右键展开或收起字段，上下键切换，Enter 查询，Shift+F10 打开操作"
+                                  onKeyDown={e => handleContextMenu(e, tableName, 'table')}
+                                  onContextMenu={e => handleContextMenu(e, tableName, 'table')}
+                                  title="单击查看列画像 · 双击查询前 100 行"
+                                  className={`wb-relation relative group flex min-w-0 flex-1 h-[28px] items-center justify-between pl-0 pr-1 rounded-md cursor-pointer transition-colors ${
+                                    isSelected
+                                      ? 'bg-monokai-elevated text-monokai-fg font-medium'
+                                      : 'hover:bg-monokai-surface text-monokai-fg-muted hover:text-monokai-fg'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                    <TableIcon className={`w-3.5 h-3.5 shrink-0 ${isSelected ? 'text-monokai-yellow' : 'text-monokai-comment'}`} />
+                                    <span className="truncate" title={tableName}>{tableName}</span>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <span title="引擎估算行数；精确结果请执行 COUNT(*)" className={`wb-row-count text-[10px] font-mono tabular-nums ${isSelected ? 'text-monokai-fg' : 'text-monokai-comment group-hover:text-monokai-fg-muted'}`}>
+                                      {count === null ? formatted : `约 ${formatted}`}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (onQueryTable) {
+                                          queryTable(tableName);
+                                        } else if (onDoubleClickTable) {
+                                          onDoubleClickTable(tableName);
+                                        }
+                                      }}
+                                      className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-green hover:bg-monokai-green/15 transition-all cursor-pointer shrink-0 ml-0.5"
+                                      title={`快速查询表数据 (SELECT * FROM ${tableName} LIMIT 100)`}
+                                      aria-label={`快速查询表 ${tableName}`}
+                                    >
+                                      <Play className="w-3 h-3 fill-current" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onInsertTableName?.(tableName);
+                                      }}
+                                      className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-cyan hover:bg-monokai-cyan/15 transition-all cursor-pointer shrink-0 ml-0.5"
+                                      disabled={!onInsertTableName}
+                                      title={`插入表名 "${tableName}" 到当前 SQL 编辑器`}
+                                      aria-label={`插入表名 ${tableName}`}
+                                    >
+                                      <Plus className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onLocateInDataFlow?.(tableName);
+                                      }}
+                                      className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-accent hover:bg-monokai-accent/15 transition-all cursor-pointer shrink-0 ml-0.5"
+                                      title={`在数据流画布中定位表 ${tableName}`}
+                                      aria-label={`在数据流画布中定位表 ${tableName}`}
+                                    >
+                                      <Workflow className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleDeleteItem(tableName, 'table');
+                                      }}
+                                      className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0 ml-0.5"
+                                      title={`删除表 ${tableName}`}
+                                      aria-label={`删除表 ${tableName}`}
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                  </div>
                                 </div>
-                                <div className="flex items-center gap-1 shrink-0">
-                                  <span title="引擎估算行数；精确结果请执行 COUNT(*)" className={`wb-row-count text-[10px] font-mono tabular-nums ${isSelected ? 'text-monokai-fg' : 'text-monokai-comment group-hover:text-monokai-fg-muted'}`}>
-                                    {count === null ? formatted : `约 ${formatted}`}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      if (onQueryTable) {
-                                        queryTable(tableName);
-                                      } else if (onDoubleClickTable) {
-                                        onDoubleClickTable(tableName);
-                                      }
-                                    }}
-                                    className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-green hover:bg-monokai-green/15 transition-all cursor-pointer shrink-0 ml-0.5"
-                                    title={`快速查询表数据 (SELECT * FROM ${tableName} LIMIT 100)`}
-                                    aria-label={`快速查询表 ${tableName}`}
-                                  >
-                                    <Play className="w-3 h-3 fill-current" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onInsertTableName?.(tableName);
-                                    }}
-                                    className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-cyan hover:bg-monokai-cyan/15 transition-all cursor-pointer shrink-0 ml-0.5"
-                                    disabled={!onInsertTableName}
-                                    title={`插入表名 "${tableName}" 到当前 SQL 编辑器`}
-                                    aria-label={`插入表名 ${tableName}`}
-                                  >
-                                    <Plus className="w-3 h-3" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onLocateInDataFlow?.(tableName);
-                                    }}
-                                    className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-accent hover:bg-monokai-accent/15 transition-all cursor-pointer shrink-0 ml-0.5"
-                                    title={`在数据流画布中定位表 ${tableName}`}
-                                    aria-label={`在数据流画布中定位表 ${tableName}`}
-                                  >
-                                    <Workflow className="w-3 h-3" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      void handleDeleteItem(tableName, 'table');
-                                    }}
-                                    className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0 ml-0.5"
-                                    title={`删除表 ${tableName}`}
-                                    aria-label={`删除表 ${tableName}`}
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                  </button>
-                                </div>
-                              </div>
+                              </RelationBranch>
                             );
                           })}
                         </div>
@@ -979,79 +984,81 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
                           {filteredViews.map(viewName => {
                             const isSelected = activeTableName === viewName;
                             return (
-                              <div
-                                key={viewName}
-                                onClick={() => handleTableClick(viewName)}
-                                onDoubleClick={() => handleTableDoubleClick(viewName)}
-                                tabIndex={0} aria-keyshortcuts="Shift+F10" aria-description="Enter 查询，Shift+F10 打开操作"
-                                onKeyDown={e => handleContextMenu(e, viewName, 'view')}
-                                onContextMenu={e => handleContextMenu(e, viewName, 'view')}
-                                className={`wb-relation relative group flex h-[28px] items-center justify-between px-2 rounded-md cursor-pointer transition-colors ${
-                                  isSelected
-                                    ? 'bg-monokai-elevated text-monokai-fg font-medium'
-                                    : 'hover:bg-monokai-surface text-monokai-fg-muted hover:text-monokai-fg'
-                                }`}
-                              >
-                                <div className="flex items-center gap-2 min-w-0 flex-1">
-                                  <Layers className={`w-3.5 h-3.5 shrink-0 ${isSelected ? 'text-monokai-cyan' : 'text-monokai-comment'}`} />
-                                  <span className="truncate" title={viewName}>{viewName}</span>
+                              <RelationBranch key={qualified(viewName)} name={viewName} qualified={qualified(viewName)}
+                                revision={schemaRevision} insert={onInsertTableName}>
+                                <div
+                                  onClick={() => handleTableClick(viewName)}
+                                  onDoubleClick={() => handleTableDoubleClick(viewName)}
+                                  tabIndex={0} aria-keyshortcuts="Shift+F10" aria-description="左右键展开或收起字段，上下键切换，Enter 查询，Shift+F10 打开操作"
+                                  onKeyDown={e => handleContextMenu(e, viewName, 'view')}
+                                  onContextMenu={e => handleContextMenu(e, viewName, 'view')}
+                                  className={`wb-relation relative group flex min-w-0 flex-1 h-[28px] items-center justify-between pl-0 pr-1 rounded-md cursor-pointer transition-colors ${
+                                    isSelected
+                                      ? 'bg-monokai-elevated text-monokai-fg font-medium'
+                                      : 'hover:bg-monokai-surface text-monokai-fg-muted hover:text-monokai-fg'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                    <Layers className={`w-3.5 h-3.5 shrink-0 ${isSelected ? 'text-monokai-cyan' : 'text-monokai-comment'}`} />
+                                    <span className="truncate" title={viewName}>{viewName}</span>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (onQueryTable) {
+                                          queryTable(viewName);
+                                        } else if (onDoubleClickTable) {
+                                          onDoubleClickTable(viewName);
+                                        }
+                                      }}
+                                      className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-green hover:bg-monokai-green/15 transition-all cursor-pointer shrink-0 ml-0.5"
+                                      title={`快速查询视图 (SELECT * FROM ${viewName} LIMIT 100)`}
+                                      aria-label={`快速查询视图 ${viewName}`}
+                                    >
+                                      <Play className="w-3 h-3 fill-current" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onInsertTableName?.(viewName);
+                                      }}
+                                      className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-cyan hover:bg-monokai-cyan/15 transition-all cursor-pointer shrink-0 ml-0.5"
+                                      disabled={!onInsertTableName}
+                                      title={`插入视图名 "${viewName}" 到当前 SQL 编辑器`}
+                                      aria-label={`插入视图名 ${viewName}`}
+                                    >
+                                      <Plus className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onLocateInDataFlow?.(viewName);
+                                      }}
+                                      className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-accent hover:bg-monokai-accent/15 transition-all cursor-pointer shrink-0 ml-0.5"
+                                      title={`在数据流画布中定位视图 ${viewName}`}
+                                      aria-label={`在数据流画布中定位视图 ${viewName}`}
+                                    >
+                                      <Workflow className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleDeleteItem(viewName, 'view');
+                                      }}
+                                      className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0 ml-0.5"
+                                      title={`删除视图 ${viewName}`}
+                                      aria-label={`删除视图 ${viewName}`}
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                  </div>
                                 </div>
-                                <div className="flex items-center gap-1 shrink-0">
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      if (onQueryTable) {
-                                        queryTable(viewName);
-                                      } else if (onDoubleClickTable) {
-                                        onDoubleClickTable(viewName);
-                                      }
-                                    }}
-                                    className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-green hover:bg-monokai-green/15 transition-all cursor-pointer shrink-0 ml-0.5"
-                                    title={`快速查询视图 (SELECT * FROM ${viewName} LIMIT 100)`}
-                                    aria-label={`快速查询视图 ${viewName}`}
-                                  >
-                                    <Play className="w-3 h-3 fill-current" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onInsertTableName?.(viewName);
-                                    }}
-                                    className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-cyan hover:bg-monokai-cyan/15 transition-all cursor-pointer shrink-0 ml-0.5"
-                                    disabled={!onInsertTableName}
-                                    title={`插入视图名 "${viewName}" 到当前 SQL 编辑器`}
-                                    aria-label={`插入视图名 ${viewName}`}
-                                  >
-                                    <Plus className="w-3 h-3" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onLocateInDataFlow?.(viewName);
-                                    }}
-                                    className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-accent hover:bg-monokai-accent/15 transition-all cursor-pointer shrink-0 ml-0.5"
-                                    title={`在数据流画布中定位视图 ${viewName}`}
-                                    aria-label={`在数据流画布中定位视图 ${viewName}`}
-                                  >
-                                    <Workflow className="w-3 h-3" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      void handleDeleteItem(viewName, 'view');
-                                    }}
-                                    className="wb-tree-action group-hover:opacity-100 flex items-center justify-center w-6 h-6 rounded text-monokai-comment hover:text-monokai-pink hover:bg-monokai-pink/15 transition-all cursor-pointer shrink-0 ml-0.5"
-                                    title={`删除视图 ${viewName}`}
-                                    aria-label={`删除视图 ${viewName}`}
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                  </button>
-                                </div>
-                              </div>
+                              </RelationBranch>
                             );
                           })}
                         </div>
