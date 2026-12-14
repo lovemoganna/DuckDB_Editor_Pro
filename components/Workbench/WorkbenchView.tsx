@@ -5,6 +5,8 @@ import { SqlSidePanel } from './SqlSidePanel';
 import { WorkspacePanelToggle } from '../ui/WorkspaceSidePanel';
 import { useWorkspacePanels, useWorkspacePreference } from '../../hooks/useWorkspacePanels';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { SaveResultDialog } from './SaveResultDialog';
+import { resultOrigin } from '../../services/workbench/resultOrigin';
 import { DataExplorerPanel } from './DataExplorerPanel';
 import { SqlWorkspacePanel, SqlQueryTab } from './SqlWorkspacePanel';
 import { InspectorPanel, TableProfileData } from './InspectorPanel';
@@ -27,6 +29,7 @@ import { aiService } from '../../services/aiService';
 import { resultPredicate, resultSource } from '../../services/workbench/resultSql';
 import { exportCsv, exportJson, downloadBlob } from '../../utils/sqlExporter';
 import {
+  Save,
   PanelLeft,
   PanelLeftClose,
   ChevronUp,
@@ -961,6 +964,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   // the current result. Never substitute the editable document or a script.
   const exportResult = displayedQueryResult;
   const executedQuery = React.useMemo(() => resultSource(exportResult?.executedSql || ''), [exportResult?.executedSql]);
+  const origin = React.useMemo(() => resultOrigin(executedQuery), [executedQuery]);
+  const [saveTarget, setSaveTarget] = useState<QueryResult | null>(null);
+  const [savedObject, setSavedObject] = useState<{ kind: 'table' | 'view' }>();
   const parquetSql = exportResult && executedQuery && !activeStage && !isViewingPrevious &&
     !exportResult.error && !exportResult.isExplain && !exportResult.isStale &&
     (exportResult.executedDocumentSql ?? exportResult.executedSql) === tabs.find(t => t.id === activeTabId)?.sql &&
@@ -1000,6 +1006,15 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     : staleInspector ? '结果已过期，请重新运行后再操作'
     : !inspectorSource || displayedQueryResult?.error || displayedQueryResult?.isExplain
       ? '请先执行单条只读查询，或选择数据表' : '';
+
+  const canSave = Boolean(!actionUnavailable && displayedQueryResult?.arrowTable && executedQuery
+    && !activeStage?.rolledBack && !activeStage?.label);
+  const saveResult = canSave ? () => setSaveTarget(displayedQueryResult) : undefined;
+  useEffect(() => {
+    if (saveTarget && (!canSave || saveTarget.arrowTable !== displayedQueryResult?.arrowTable)) {
+      setSaveTarget(null);
+    }
+  }, [canSave, saveTarget, displayedQueryResult?.arrowTable]);
 
   const inspectColumn = (column: string, action: 'filter' | 'group' | 'sort' | 'select' | 'profile', value?: unknown) => {
     if (actionUnavailable) return;
@@ -1095,6 +1110,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         <SqlSidePanel id={leftPanelId} label="数据源" side="left" open={open.left} compact={panels.compact}
           onClose={() => setOpen('left', false)}>
             <DataExplorerPanel
+              onSaveResult={saveResult}
+              savedObject={savedObject}
               tables={tables}
               databaseName={catalogContext.catalog}
               schemaName={catalogContext.schema}
@@ -1161,6 +1178,15 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             onExecuteSelection={handleExecuteSelection}
             onStopQuery={handleStopQuery}
             isRunning={isRunning}
+            resultActions={executedQuery && !displayedQueryResult?.error && !displayedQueryResult?.isExplain && !isRunning ? (
+              <div className="ml-auto flex min-w-0 items-center gap-2">
+                <span className="max-w-48 truncate text-monokai-fg-muted" title={origin.label}>来源 · {origin.label}</span>
+                {saveResult && <button type="button" onClick={saveResult} aria-haspopup="dialog"
+                  className="flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-monokai-cyan hover:bg-monokai-elevated">
+                  <Save size={13} />保存结果
+                </button>}
+              </div>
+            ) : null}
             activeQueryResult={displayedQueryResult}
             debugStages={debugRun?.stages}
             activeStage={activeStage}
@@ -1317,6 +1343,16 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         activeSchema={catalogContext?.schema || 'main'}
         currentTable={currentTable || tables[0] || '无'}
       />
+
+      {saveTarget && canSave && saveTarget.arrowTable === displayedQueryResult?.arrowTable && (
+        <SaveResultDialog result={saveTarget} sql={executedQuery} scope={catalogContext} origin={origin}
+          onClose={() => setSaveTarget(null)}
+          onSaved={kind => {
+            setSaveTarget(null);
+            setSavedObject({ kind });
+            setOpen('left', true);
+          }} />
+      )}
 
       {/* Runtime Center Modal - 已抽取为独立组件 */}
       <RuntimeCenterModal

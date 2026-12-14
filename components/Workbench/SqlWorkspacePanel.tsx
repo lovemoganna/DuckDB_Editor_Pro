@@ -110,6 +110,7 @@ export interface SqlQueryTab {
 interface SqlWorkspacePanelProps {
   insertTextRef?: React.Ref<(text: string) => boolean>;
   preparingQuery?: boolean;
+  resultActions?: React.ReactNode;
   panelControls?: { left: React.ReactNode; right: React.ReactNode };
   tabs: SqlQueryTab[];
   activeTabId: string;
@@ -205,6 +206,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
   aiMode = 'explain',
   onTriggerAiExplain,
   onTriggerAiAnalyze,
+  resultActions,
   panelControls,
   insertTextRef,
   preparingQuery,
@@ -1284,7 +1286,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
 
       {/* Results Section */}
       <div className="flex flex-col flex-1 min-h-0 overflow-auto relative">
-        {(stopping || Boolean(debugStages?.length)) && (
+        {(stopping || Boolean(debugStages?.length) || resultActions) && (
           <div className="flex shrink-0 max-h-[50%] overflow-auto flex-wrap items-center gap-2 border-b border-monokai-border px-2 py-1 text-xs">
             {stopping && <span role="status">正在停止，等待当前语句结束</span>}
             {!!debugStages?.length && (
@@ -1314,6 +1316,7 @@ export const SqlWorkspacePanel: React.FC<SqlWorkspacePanelProps> = ({
               </details>
             )}
             {activeStage && (stageStale || (activeStage.rolledBack && activeStage.status === 'success')) && <span role="status" className="text-monokai-yellow">结果可能已失效</span>}
+            {resultActions}
           </div>
         )}
         <MemoizedResultSection

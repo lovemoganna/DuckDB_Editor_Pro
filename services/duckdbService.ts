@@ -3957,6 +3957,42 @@ class DuckDBService {
     }
   }
 
+  async saveQueryResult(target: { catalog: string; schema: string; name: string },
+    source: { kind: 'table'; table: import('apache-arrow').Table } | { kind: 'view'; sql: string }) {
+    const { catalog, schema, name } = target;
+    if (!name.trim() || /[\u0000-\u001f]/.test(name) || /^_sys_/i.test(name)) throw new Error('请输入有效名称，不能以 _sys_ 开头');
+    const qualified = (id: string) => [catalog, schema, id].map(quoteIdent).join('.');
+    await this.runInQueue(async () => {
+      await this.waitForInit();
+      const conn = this.conn;
+      if (!conn) throw new Error('数据库未连接');
+      if (this.sqlTransactionOpen) throw new Error('请先提交或回滚当前事务');
+      const [scope] = this.cleanDuckDBResult(await conn.query('SELECT current_database() AS db, current_schema() AS sch'));
+      if (scope?.db !== catalog || scope?.sch !== schema) throw new Error('数据库或 Schema 已切换，请重新执行查询');
+      if (source.kind === 'view') {
+        const query = requireAnalysisQuery(source.sql);
+        await conn.query('CREATE VIEW ' + qualified(name) + ' AS\n' + query + '\n');
+      } else {
+        // The Arrow importer only accepts an unqualified name. Stage under a
+        // generated identifier and publish atomically, never replacing a user object.
+        const staging = 'result_' + crypto.randomUUID().replace(/-/g, '');
+        await conn.query('BEGIN TRANSACTION');
+        try {
+          await conn.insertArrowTable(source.table, { name: staging, create: true });
+          await conn.query('CREATE TABLE ' + qualified(name) + ' AS SELECT * FROM ' + quoteIdent(staging));
+          await conn.query('DROP TABLE ' + quoteIdent(staging));
+          await conn.query('COMMIT');
+        } catch (error) {
+          await conn.query('ROLLBACK').catch(() => undefined);
+          throw error;
+        }
+      }
+      this.dispatchSchemaChanged(true);
+      this.scheduleCacheSave();
+      await this.checkpointPersistentCatalogs();
+    }, null);
+  }
+
   async queryWithMetadata(sql: string, scriptContext?: ScriptExecutionContext, profileSourceSql?: string): Promise<QueryResult & { columnTypes: string[]; columnTypeMap: Record<string, string> }> {
     const startTime = performance.now();
     try {

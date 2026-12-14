@@ -56,6 +56,8 @@ export interface DataExplorerPanelProps {
   onOpenFile?: () => void;
   onAttachDatabase?: () => void;
   onAddDataSource?: () => void;
+  onSaveResult?: () => void;
+  savedObject?: { kind: 'table' | 'view' };
   onClosePanel?: () => void;
   onOpenHistory?: () => void;
   onCreateTable?: () => void;
@@ -95,6 +97,8 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
   onOpenFile,
   onAttachDatabase,
   onAddDataSource,
+  onSaveResult,
+  savedObject,
   onClosePanel,
   onCreateTable,
   onCreateView,
@@ -282,6 +286,14 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
     void loadDatabaseMetadata();
     return () => { metadataGeneration.current += 1; };
   }, [tables, databaseName, schemaName]);
+
+  useEffect(() => {
+    if (!savedObject) return;
+    updateSearch('');
+    setExpandedSections(prev => ({ ...prev, databaseRoot: true, mainSchema: true,
+      [savedObject.kind === 'table' ? 'tables' : 'views']: true }));
+    void loadDatabaseMetadata();
+  }, [savedObject]);
 
   const filteredTables = useMemo(() => {
     const rawList = metadataLoaded ? dbTables : (dbTables.length > 0 ? dbTables : tables.filter(t => !t.startsWith('v_') && !t.startsWith('view_')));
@@ -766,6 +778,13 @@ export const DataExplorerPanel: React.FC<DataExplorerPanelProps> = ({
           <div role="status" className="flex items-center justify-between px-1 text-xs font-sans text-monokai-fg-muted">
             {matchCount ? <>找到 {matchCount} 项</> : '未找到匹配项'}
             <span className="text-monokai-comment">Esc 清空搜索</span>
+          </div>
+        )}
+        {!searching && metadataLoaded && !filteredTables.length && !filteredViews.length && onSaveResult && (
+          <div className="px-1 font-sans text-xs leading-relaxed text-monokai-fg-muted">
+            <p>当前库暂无表或视图。查询结果不会自动建表。</p>
+            <button type="button" onClick={onSaveResult} aria-haspopup="dialog"
+              className="min-h-6 text-monokai-cyan hover:underline">保存为数据表或视图</button>
           </div>
         )}
         {/* Database: memory (当前) */}

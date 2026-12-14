@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { chromium } from 'playwright';
+
+const out = process.env.SQL_UI_OUTPUT || 'output/sql-loop/save-result';
+await mkdir(out, { recursive: true });
+const browser = await chromium.launch();
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 850 }, reducedMotion: 'reduce' });
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.route('https://fonts.loli.net/**', route => route.abort());
+  await page.goto(process.env.SQL_DEBUGGER_BASE_URL || 'http://127.0.0.1:5197/DuckDB_Editor_Pro/', { waitUntil: 'commit' });
+  const button = name => page.getByRole('button', { name, exact: true });
+  await button('新建查询').first().click({ timeout: 90000 });
+  const editor = page.getByRole('textbox', { name: 'SQL 查询编辑器' });
+  const panel = page.locator('#sql-workspace-data-panel');
+  const dialog = page.getByRole('dialog', { name: '保存查询结果' });
+  const save = button('保存结果');
+  const title = dialog.getByRole('textbox');
+  const cell = name => page.getByRole('cell', { name, exact: true }).first();
+  const shot = name => page.screenshot({ path: out + '/' + name + '.png', animations: 'disabled', caret: 'hide' });
+  const run = async sql => {
+    await button('停止').and(page.locator(':disabled')).waitFor();
+    await editor.press('Control+a');
+    await page.keyboard.insertText(sql);
+    await editor.press('Control+Enter');
+  };
+  const original = 'SELECT i AS number, i % 2 = 0 AS active, random() AS sample FROM range(100) t(i) LIMIT 10';
+  await run(original);
+  await cell('9').waitFor();
+  const sample = await page.locator('.result-data-grid tbody tr').first().locator('td').last().innerText();
+  await shot('01-empty');
+  await panel.getByRole('button', { name: '保存为数据表或视图' }).click();
+  await title.fill('snapshot_test');
+  await shot('02-table');
+  await button('创建数据表').click();
+  await button('展开字段 snapshot_test').waitFor({ timeout: 8000 });
+  await run('SELECT * FROM snapshot_test ORDER BY number');
+  await page.getByText('来源 · 表或视图 · snapshot_test', { exact: true }).waitFor();
+  assert.equal(await page.locator('.result-data-grid tbody tr').count(), 10);
+  assert.equal(await page.locator('.result-data-grid tbody tr').first().locator('td').last().innerText(), sample);
+  await save.click();
+  await title.fill('snapshot_test');
+  await button('创建数据表').click();
+  await dialog.getByRole('alert').filter({ hasText: '名称已存在' }).waitFor({ timeout: 6000 });
+  await button('取消').click();
+  await run('SELECT count(*) AS row_count FROM snapshot_test');
+  await cell('10').waitFor();
+  await save.click();
+  await button('创建视图').click();
+  await title.fill('live_count');
+  await shot('03-view');
+  await button('确认创建视图').click();
+  await button('展开字段 live_count').waitFor({ timeout: 8000 });
+  await run('INSERT INTO snapshot_test VALUES (99, true, 1)');
+  await cell('1').waitFor();
+  await run('SELECT * FROM live_count');
+  await cell('11').waitFor();
+  await shot('04-created');
+  await editor.press('End');
+  await page.keyboard.insertText(' WHERE false');
+  await save.waitFor({ state: 'hidden' });
+  assert.deepEqual(errors, []);
+  console.log('PASS snapshot, original values, duplicate protection, live view, stale SQL');
+} finally {
+  await browser.close();
+}
