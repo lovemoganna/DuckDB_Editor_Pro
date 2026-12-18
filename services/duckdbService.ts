@@ -3665,11 +3665,14 @@ class DuckDBService {
    * List switchable analysis targets from real DuckDB catalogs (SHOW DATABASES / duckdb_databases).
    * Schemas remain available as secondary switches inside the current database.
    */
-  async listAnalysisContexts(): Promise<
+  async listAnalysisContexts(snapshot?: {
+    current: {catalog: string; schema: string};
+    dbs: CatalogDatabaseInfo[];
+  }): Promise<
     Array<{ id: string; label: string; kind: 'schema' | 'database' | 'project'; isCurrent: boolean }>
   > {
     await this.waitForInit();
-    const current = await this.getCurrentCatalogAndSchema();
+    const current = snapshot?.current ?? await this.getCurrentCatalogAndSchema();
     const items: Array<{ id: string; label: string; kind: 'schema' | 'database' | 'project'; isCurrent: boolean }> = [];
     const seen = new Set<string>();
 
@@ -3681,7 +3684,7 @@ class DuckDBService {
     };
 
     try {
-      const dbs = await this.listDatabases();
+      const dbs = snapshot?.dbs ?? await this.listDatabases();
       for (const db of dbs) {
         const badge = db.persistent ? '持久库' : '内存库';
         const isDbCurrent = db.name === current.catalog && (!current.schema || current.schema === 'main');

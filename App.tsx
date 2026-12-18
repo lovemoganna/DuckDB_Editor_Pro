@@ -115,7 +115,7 @@ const AppContent: React.FC = () => {
 
   // ── Init ──────────────────────────────────────────────────────
   const [isReady, setIsReady] = useState(false);
-  useDatabaseAnalysisRuntime(isReady);
+  useDatabaseAnalysisRuntime(isReady, activeTab !== Tab.DASHBOARD);
   const [focusedMetricId, setFocusedMetricId] = useState<string | null>(null);
   const visualizationMetricId = useAnalysisWorkspace(s => s.visualizationMetricId);
   const setVisualizationMetricId = useAnalysisWorkspace(s => s.setVisualizationMetricId);
@@ -451,7 +451,7 @@ const AppContent: React.FC = () => {
       setCurrentTable(tableName);
     }
     if (sql !== undefined) {
-      setPendingSql(sql);
+      setPendingSql(sql, executeDirectly === true);
     }
 
     if (targetTab === Tab.DATA && tableName) {
@@ -494,11 +494,6 @@ const AppContent: React.FC = () => {
 
     if (targetTab === Tab.SQL) {
       setActiveTab(Tab.SQL);
-      if (executeDirectly && sql) {
-        setTimeout(() => {
-          window.dispatchEvent(new CustomEvent('duckdb_execute_sql', { detail: { sql } }));
-        }, 60);
-      }
       return;
     }
 

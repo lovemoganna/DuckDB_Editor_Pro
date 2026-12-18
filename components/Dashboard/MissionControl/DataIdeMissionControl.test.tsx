@@ -20,6 +20,7 @@ vi.mock('../../../services/dbService', () => ({
 
 vi.mock('../../../services/duckdbService', () => ({
   duckDBService: {
+    getCurrentCatalogAndSchema: async () => ({catalog:'memory',schema:'main'}),
     getRuntimeInfo: () => ({ storageMode: 'opfs' }),
     getTables: vi.fn().mockResolvedValue([]),
     getTableSchema: vi.fn().mockResolvedValue([]),
@@ -73,6 +74,7 @@ describe('Analysis Home (DataIdeMissionControl)', () => {
   });
 
   const baseMetrics = {
+    readOnly: false,
     tableCount: 1,
     dataSize: '100 KB',
     totalRows: 200,
@@ -134,6 +136,7 @@ describe('Analysis Home (DataIdeMissionControl)', () => {
     expect(onNavigate).toHaveBeenCalledWith(Tab.STRUCTURE);
     expect(screen.queryByText('最近查询')).toBeNull();
     expect(screen.queryByText('数据基础')).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'创建或打开分析看板'}));
     expect(screen.getByRole('heading', {name:'开始分析'})).toBeTruthy();
     fireEvent.click(screen.getByRole('button', {name:'新建查询'}));
     expect(onNavigate).toHaveBeenLastCalledWith(Tab.SQL);
@@ -148,7 +151,7 @@ describe('Analysis Home (DataIdeMissionControl)', () => {
     expect(onOpenImport).toHaveBeenCalledTimes(1);
   });
 
-  it('hides insight strip when healthy and shows it when errors exist', () => {
+  it('hides insight strip when healthy and shows it when errors exist', async () => {
     const onNavigate = vi.fn();
     const onOpenImport = vi.fn();
     const { rerender } = render(
@@ -164,7 +167,7 @@ describe('Analysis Home (DataIdeMissionControl)', () => {
       />,
     );
     expect(screen.queryByText(/发现 .* 项异常/)).toBeNull();
-    expect(screen.getByRole('heading', {name: '从数据开始'})).toBeTruthy();
+    expect(await screen.findByRole('heading', {name: '从数据开始'})).toBeTruthy();
     fireEvent.click(screen.getByRole('button', {name: '导入数据', exact:true}));
     expect(onOpenImport).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', {name: '新建查询', exact:true}));
@@ -198,12 +201,42 @@ describe('Analysis Home (DataIdeMissionControl)', () => {
       homeDashboard:{id:'home',name:'真实分析视图',items:[],createdAt:0,updatedAt:0},
       onNavigate:vi.fn(),onOpenImport:vi.fn(),onOpenCreate:vi.fn(),onOpenSettings:vi.fn(),onRefresh:vi.fn()};
     const view = render(<DataIdeMissionControl {...props}/>);
+    fireEvent.click(screen.getByRole('button',{name:'创建或打开分析看板'}));
     const selector = screen.getByRole('combobox',{name:'浏览数据集'});
     view.rerender(<DataIdeMissionControl {...props} dataLoading isRefreshing/>);
     expect(screen.getByRole('combobox',{name:'浏览数据集'})).toBe(selector);
-    expect(screen.getByRole('status').textContent).toContain('当前视图保持可用');
+    expect(screen.getByText(/当前视图保持可用/).textContent).toContain('当前视图保持可用');
     expect(view.container.querySelector('.workspace-load-placeholder')).toBeNull();
     expect(screen.getByRole('heading',{name:'真实分析视图'})).toBeTruthy();
+  });
+
+  it('distinguishes an unavailable catalog from an empty schema and retries only on request', async () => {
+    const retry = vi.fn();
+    const props = { metrics: {...baseMetrics, databaseName:'memory', schemaName:'main', historyError:'记录损坏'},
+      tables:[], queries:[], onNavigate:vi.fn(), onOpenImport:vi.fn(), onOpenCreate:vi.fn(), onOpenSettings:vi.fn(), onRefresh:retry };
+    const view = render(<DataIdeMissionControl {...props} dataError="目录超时" runtimeInfo={{ready:true,persistent:false,persistenceError:'存储空间不足'}}/>);
+    expect(await screen.findByRole('button',{name:'未完成草稿 0 当前库'})).toBeTruthy();
+    expect(screen.queryByText('从数据开始')).toBeNull();
+    expect(screen.getByRole('button',{name:'数据表 未知 当前 Schema'})).toBeTruthy();
+    expect(screen.getByRole('button',{name:'执行记录 未知 当前库'})).toBeTruthy();
+    expect(screen.getByText(/存储空间不足/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'重试读取元数据'}));
+    expect(retry).toHaveBeenCalledOnce();
+    view.rerender(<DataIdeMissionControl {...props} runtimeInfo={{ready:false,persistent:false}}/>);
+    expect(screen.getByText(/引擎未就绪/)).toBeTruthy();
+    expect(screen.queryByRole('button',{name:'新建查询'})).toBeNull();
+  });
+
+  it('keeps a read-only view accessible without exposing write actions', async () => {
+    const navigate = vi.fn();
+    render(<DataIdeMissionControl metrics={{...baseMetrics,readOnly:true,catalogStorage:'file'}}
+      tables={[{name:'v',type:'view',rowCount:0}] as any} queries={[]} onNavigate={navigate}
+      onOpenImport={vi.fn()} onOpenCreate={vi.fn()} onOpenSettings={vi.fn()} onRefresh={vi.fn()}/>);
+    expect(await screen.findByRole('button',{name:'未完成草稿 0 当前库'})).toBeTruthy();
+    expect(screen.queryByText('从数据开始')).toBeNull();
+    expect(screen.queryByRole('button',{name:'导入数据'})).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'视图 1 当前 Schema'}));
+    expect(navigate).toHaveBeenCalledWith(Tab.STRUCTURE);
   });
 
   it('does not expose the previous database board during a context switch', () => {

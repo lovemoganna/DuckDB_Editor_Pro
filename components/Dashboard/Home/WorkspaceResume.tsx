@@ -10,15 +10,23 @@ import {DRAFT_STATE_EVENT,getDraftState,persistDraftWorkspace,renameDraftTab,rem
 import {toastService} from '../../../services/toastService';
 type SectionKey='queries'|'analyses'|'workspace';
 const sectionNames={queries:'最近保存的查询',analyses:'最近分析',workspace:'查询草稿'};
+export interface ResumeSummary {
+  hasWork: boolean;
+  complete: boolean;
+  drafts?: number;
+  analyses?: number;
+  executions: number;
+}
 interface Props {
+  overview?: (summary: ResumeSummary) => React.ReactNode;
   catalog:string; schema:string; history:QueryHistoryItem[]; revision:number;
   contexts:Array<{id:string;kind:'schema'|'database'|'project';label:string;isCurrent:boolean}>;
-  onDatabase:(catalog:string)=>void; onManageDatabases:()=>void;
+  onDatabase:(catalog:string,schema?:string)=>void; onManageDatabases:()=>void;
   onQuery:(sql:string,schema?:string)=>void; onDraft?:(tabId:string,schema?:string)=>void; onAllQueries?:()=>void; onAllAnalyses?:()=>void; onAnalysis:(record:AnalysisRecord)=>void;
 }
 const date=(timestamp:number)=>new Date(timestamp).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
 
-export function WorkspaceResume({catalog,schema,history,revision,contexts,onDatabase,onManageDatabases,onQuery,onAnalysis,onDraft,onAllQueries,onAllAnalyses}:Props) {
+export function WorkspaceResume({overview,catalog,schema,history,revision,contexts,onDatabase,onManageDatabases,onQuery,onAnalysis,onDraft,onAllQueries,onAllAnalyses}:Props) {
   const [visits,setVisits]=useState(readWorkspaceVisits);
   const [retry,setRetry]=useState(0);
   const [expanded,setExpanded]=useState(false);
@@ -34,7 +42,7 @@ export function WorkspaceResume({catalog,schema,history,revision,contexts,onData
   useEffect(()=>{setRenaming(null);setExpanded(false);},[catalog]);
   const [,setDraftRevision]=useState(0);
   useEffect(()=>{const update=()=>setDraftRevision(n=>n+1);window.addEventListener(DRAFT_STATE_EVENT,update);return()=>window.removeEventListener(DRAFT_STATE_EVENT,update);},[]);
-  const [loaded,setLoaded]=useState<{scope:string;queries:SavedQuery[];analyses:AnalysisRecord[];workspace?:DraftWorkspace;errors:Partial<Record<SectionKey,string>>;pending:Record<SectionKey,boolean>}>();
+  const [loaded,setLoaded]=useState<{scope:string;scopeFailed?:boolean;queries:SavedQuery[];analyses:AnalysisRecord[];workspace?:DraftWorkspace;errors:Partial<Record<SectionKey,string>>;pending:Record<SectionKey,boolean>}>();
   const scope=JSON.stringify([catalog,schema,revision,retry]);
   useEffect(()=>{
     const update=()=>setVisits(readWorkspaceVisits());
@@ -48,8 +56,8 @@ export function WorkspaceResume({catalog,schema,history,revision,contexts,onData
       try {
         const value=await read();
         if(live)setLoaded(prev=>prev?.scope===scope?{...prev,[key]:value|| (key==='workspace'?undefined:[]),pending:{...prev.pending,[key]:false}}:prev);
-      }catch{
-        if(live)setLoaded(prev=>prev?.scope===scope?{...prev,errors:{...prev.errors,[key]:sectionNames[key]+'暂时无法读取'},pending:{...prev.pending,[key]:false}}:prev);
+      }catch(error){
+        if(live)setLoaded(prev=>prev?.scope===scope?{...prev,errors:{...prev.errors,[key]:sectionNames[key]+'暂时无法读取：'+String((error as Error).message || error)},pending:{...prev.pending,[key]:false}}:prev);
       }
     };
     void (async()=>{
@@ -60,7 +68,7 @@ export function WorkspaceResume({catalog,schema,history,revision,contexts,onData
         void load('queries',()=>dbService.getQueries(catalog));
         void load('analyses',()=>dbService.getDomainSetting<AnalysisRecord[]>('linked-analyses',catalog));
         void load('workspace',()=>dbService.getDomainSetting<DraftWorkspace>('workbench-workspace',catalog));
-      }catch{if(live)setLoaded({scope,queries:[],analyses:[],errors:{workspace:'最近工作暂时无法读取，请核对分析范围'},pending:{queries:false,analyses:false,workspace:false}});}
+      }catch{if(live)setLoaded({scope,queries:[],analyses:[],scopeFailed:true,errors:{workspace:'最近工作暂时无法读取，请核对分析范围'},pending:{queries:false,analyses:false,workspace:false}});}
     })();
     return ()=>{live=false;};
   },[scope]);
@@ -72,33 +80,41 @@ export function WorkspaceResume({catalog,schema,history,revision,contexts,onData
   ].sort((a,b)=>b.at-a.at);
   const seen=new Set<string>();
   const queries=candidates.filter(q=>{const key=JSON.stringify([q.schema||'',q.sql]);if(seen.has(key))return false;seen.add(key);return true;}).slice(0,2);
-  const analyses=(current?.analyses||[]).filter(a=>a.databaseName===catalog&&(a.schemaName||a.pivot?.source.schema)===schema).sort((a,b)=>b.savedAt-a.savedAt).slice(0,2);
-  const databases=visits.slice(0,2);
+  const allAnalyses=(current?.analyses||[]).filter(a=>a.databaseName===catalog&&(a.schemaName||a.pivot?.source.schema)===schema).sort((a,b)=>b.savedAt-a.savedAt);
+  const analyses=allAnalyses.slice(0,2);
+  const databases=visits.filter(item=>item.catalog!==catalog).slice(0,2);
   const draftState=getDraftState(catalog);
   const workspace=draftState?.workspace||current?.workspace;
   const drafts=(workspace?.tabs||[]).filter(t=>t.sql?.trim()&&t.isDirty).sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0)||Number(b.id===workspace?.activeTabId)-Number(a.id===workspace?.activeTabId));
   const empty=!databases.length&&!queries.length&&!analyses.length&&!drafts.length;
   const pending=current?Object.entries(current.pending).filter(([,value])=>value).map(([key])=>sectionNames[key as SectionKey]):Object.values(sectionNames);
   const errors=Object.values(current?.errors||{});
-  if(current&&empty&&!errors.length&&!pending.length)return null;
-  return <section className="workspace-resume" aria-labelledby="workspace-resume-title">
-    <header><div><History size={16} aria-hidden="true"/><h2 id="workspace-resume-title">继续上次工作</h2></div><span>查询与分析 · {catalog}.{schema}</span></header>
+  const complete = !!current && !pending.length && !errors.length;
+  const header = overview?.({
+    hasWork: Boolean(queries.length || analyses.length || drafts.length),
+    complete,
+    drafts: draftState?.workspace || (current && !current.pending.workspace && !current.errors.workspace) ? drafts.length : undefined,
+    analyses: current && !current.pending.analyses && !current.errors.analyses && !current.scopeFailed ? allAnalyses.length : undefined,
+    executions: executed.length,
+  });
+  if(complete && empty) return header ?? null;
+  return <>{header}<section className="workspace-resume" aria-labelledby="workspace-resume-title">
+    <header><div><History size={16} aria-hidden="true"/><h2 id="workspace-resume-title">继续上次工作</h2></div><span>历史 SQL 仅载入，不自动执行</span></header>
     <div className="resume-grid">
       {!!pending.length&&<p className="resume-placeholder" role="status">正在读取：{pending.join('、')}…</p>}
       {!!drafts.length&&onDraft&&<div className="resume-group"><h3><SquareTerminal size={14} aria-hidden="true"/>未完成的草稿</h3>{(expanded?drafts:drafts.slice(0,3)).map(draft=><div className="resume-draft" key={draft.id}>
-        <button type="button" disabled={managing} onClick={()=>onDraft(draft.id,draft.schemaName||workspace?.schemaName)} aria-label={`继续编辑 ${draft.title}`}><span><strong>{draft.title}{draft.id===workspace?.activeTabId?' · 上次编辑':''}</strong><small>{draftState?.status==='error'?'草稿暂未保存':draftState?.status==='saving'?'正在保留草稿…':'草稿已保留'} · {draft.schemaName||workspace?.schemaName||'Schema 未记录'}{draft.updatedAt?` · 修改于 ${date(draft.updatedAt)}`:''}</small></span><ArrowUpRight size={15} aria-hidden="true"/></button>
+        <button type="button" disabled={managing} onClick={()=>onDraft(draft.id,draft.schemaName||workspace?.schemaName)} aria-label={`继续编辑 ${draft.title}`}><span><strong>{draft.title}{draft.id===workspace?.activeTabId?' · 上次编辑':''}</strong><span className="resume-sql-summary">{draft.sql.trim().slice(0,160).replace(/\s+/g,' ')}</span><small>{draftState?.status==='error'?'草稿暂未保存':draftState?.status==='saving'?'正在保留草稿…':'草稿已保留'} · {draft.schemaName||workspace?.schemaName||'Schema 未记录'}{draft.updatedAt?` · 修改于 ${date(draft.updatedAt)}`:''}</small></span><ArrowUpRight size={15} aria-hidden="true"/></button>
         {renaming?.id===draft.id?<form className="resume-draft-rename" onSubmit={event=>{event.preventDefault();void manage(()=>renameDraftTab(catalog,draft.id,renaming.title));}}><input aria-label="草稿名称" autoFocus maxLength={120} value={renaming.title} disabled={managing} onChange={event=>setRenaming({id:draft.id,title:event.target.value})} onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();setRenaming(null);}}}/><button disabled={managing||!renaming.title.trim()} type="submit">保存名称</button><button type="button" disabled={managing} onClick={()=>setRenaming(null)}>取消</button></form>:<div className="resume-draft-actions"><button type="button" disabled={managing} aria-label={`重命名草稿 ${draft.title}`} onClick={()=>setRenaming({id:draft.id,title:draft.title})}>重命名</button><button type="button" disabled={managing} aria-label={`移除草稿 ${draft.title}`} onClick={()=>void manage(()=>removeDraftTab(catalog,draft.id))}>移除</button></div>}
       </div>)}
       {drafts.length>3&&<button type="button" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>{expanded?'收起草稿':`查看其余 ${drafts.length-3} 份草稿`}</button>}
-      <p className="resume-storage-note">草稿保留的是 SQL 文本，尚未另存为查询。{catalog==='memory'?'当前数据位于临时内存库；长期保留数据请保存或导出数据库文件。':'数据文件的保存状态请在数据库管理中确认。'}</p>
       {draftState?.status==='error'&&<button type="button" onClick={()=>void persistDraftWorkspace(catalog,draftState.workspace)}>重试保存草稿</button>}</div>}
       {!!databases.length&&<div className="resume-group"><h3><Database size={14} aria-hidden="true"/>最近访问的数据库</h3>{databases.map(item=>{
         const available=contexts.some(c=>c.kind==='database'&&c.id===item.catalog);
-        return <button type="button" key={item.catalog} onClick={()=>available?onDatabase(item.catalog):onManageDatabases()} aria-label={`${available?'打开数据库':'管理未连接数据库'} ${item.catalog}`}><span><strong>{item.catalog}</strong><small>{available?'最近访问':'当前未连接，前往数据库管理'} · {date(item.visitedAt)}</small></span><ArrowUpRight size={15} aria-hidden="true"/></button>;
+        return <button type="button" key={item.catalog} onClick={()=>available?onDatabase(item.catalog,item.schema):onManageDatabases()} aria-label={`${available?'打开数据库':'管理未连接数据库'} ${item.catalog}`}><span><strong>{item.catalog}{item.schema && ' / '+item.schema}</strong><small>{available?'最近访问':'当前未连接，前往数据库管理'} · {date(item.visitedAt)}</small></span><ArrowUpRight size={15} aria-hidden="true"/></button>;
       })}</div>}
-      {!!queries.length&&<div className="resume-group"><h3><SquareTerminal size={14} aria-hidden="true"/>最近查询{onAllQueries&&<button className="resume-all" type="button" onClick={onAllQueries} aria-label="查看全部查询">查看全部</button>}</h3>{queries.map(item=><div className="resume-query" key={item.id}><button type="button" onClick={()=>onQuery(item.sql,item.schema)} title="仅载入编辑器，不自动执行" aria-describedby={`resume-sql-${item.id}`} aria-label={`载入查询 ${item.name}`}><span><strong>{item.name}</strong><span id={`resume-sql-${item.id}`} className="resume-sql-summary">{item.sql.replace(/\s+/g,' ').trim().slice(0,110)}</span><small>{item.label} · {item.schema||'Schema 未记录，请核对'} · {date(item.at)}</small></span><ArrowUpRight size={15} aria-hidden="true"/></button><details><summary aria-label={`查看完整 SQL：${item.name}`}>SQL</summary><pre>{item.sql}</pre></details></div>)}</div>}
+      {!!queries.length&&<div className="resume-group"><h3><SquareTerminal size={14} aria-hidden="true"/>最近查询{onAllQueries&&<button className="resume-all" type="button" onClick={onAllQueries} aria-label="查看全部查询">查看全部</button>}</h3>{queries.map(item=><div className="resume-query" key={item.id}><button type="button" onClick={()=>onQuery(item.sql,item.schema)} title="仅载入编辑器，不自动执行" aria-describedby={`resume-sql-${item.id}`} aria-label={`载入查询 ${item.name}`}><span><strong>{item.name}</strong><span id={`resume-sql-${item.id}`} className="resume-sql-summary" hidden={item.name===item.sql.trim()}>{item.sql.replace(/\s+/g,' ').trim().slice(0,110)}</span><small>{item.label} · {item.schema||'Schema 未记录，请核对'} · {date(item.at)}</small></span><ArrowUpRight size={15} aria-hidden="true"/></button><details><summary aria-label={`查看完整 SQL：${item.name}`}>SQL</summary><pre>{item.sql}</pre></details></div>)}</div>}
       {!!analyses.length&&<div className="resume-group"><h3><Layers3 size={14} aria-hidden="true"/>最近保存的分析{onAllAnalyses&&<button className="resume-all" type="button" onClick={onAllAnalyses} aria-label="查看全部分析">查看全部</button>}</h3>{analyses.map(item=><button type="button" key={item.id} onClick={()=>onAnalysis(item)} aria-label={`打开分析 ${item.title}`}><span><strong>{item.title}</strong><small>{schema} · {date(item.savedAt)}</small></span><ArrowUpRight size={15} aria-hidden="true"/></button>)}</div>}
     </div>
     {!!errors.length&&<p role="status" className="resume-error">{errors.join('；')}<button type="button" onClick={()=>setRetry(n=>n+1)}><RefreshCw size={13} aria-hidden="true"/>重试</button></p>}
-  </section>;
+  </section></>;
 }

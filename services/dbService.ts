@@ -337,7 +337,8 @@ class DBService {
 
   async saveDomainSetting<T>(key: string, value: T, databaseName?: string): Promise<void> {
     const catalog = await this.catalog(databaseName);
-    if(await this.isReadonlyConfiguration(catalog)) {
+    // The memory catalog disappears on reload. Only retain the editor snapshot outside it.
+    if ((catalog === 'memory' && key === 'workbench-workspace') || await this.isReadonlyConfiguration(catalog)) {
       await writeSidecar({catalog,kind:'setting',id:key,payload:JSON.stringify(value),updated_at:Date.now()});
       return;
     }
@@ -347,6 +348,10 @@ class DBService {
 
   async getDomainSetting<T>(key: string, databaseName?: string): Promise<T | null> {
     const catalog = await this.catalog(databaseName);
+    if (catalog === 'memory' && key === 'workbench-workspace') {
+      const row = (await readSidecar(catalog, 'setting')).find(item => item.id === key);
+      if (row) return JSON.parse(row.payload) as T;
+    }
     if(await this.isReadonlyConfiguration(catalog)) {
       const rows=await this.objectRecords('setting',catalog);
       const row=rows.find(row=>row.id===key);

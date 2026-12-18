@@ -12,6 +12,7 @@ import { useAppStore } from '../hooks/store/useAppStore';
 const mocks = vi.hoisted(() => ({
   query: vi.fn(),
   getTables: vi.fn(),
+  listDatabases: vi.fn().mockResolvedValue([{name:'memory',persistent:false,readonly:false}]),
   getTableSchema: vi.fn(),
   importFile: vi.fn(),
   dropTable: vi.fn(),
@@ -34,6 +35,7 @@ vi.mock('../services/duckdbService', () => ({
     dropTable: mocks.dropTable,
     getCurrentCatalogAndSchema: mocks.getCurrentCatalogAndSchema,
     listAnalysisContexts: mocks.listAnalysisContexts,
+    listDatabases: mocks.listDatabases,
     isBatchRunning: mocks.isBatchRunning,
     switchAnalysisContext: mocks.switchAnalysisContext,
   },
@@ -143,8 +145,9 @@ describe('Dashboard Component Integration Tests', () => {
     });
   });
 
-  it('shows file drag feedback until the pointer leaves the workspace', () => {
+  it('shows file drag feedback until the pointer leaves the workspace', async () => {
     const { container } = renderDashboard();
+    await screen.findByRole('button',{name:'导入数据'});
     const root = container.firstElementChild as HTMLElement;
     const overlayText = '释放文件，进入导入流程';
     const dataTransfer = { types: ['Files'], files: [] };
@@ -174,8 +177,9 @@ describe('Dashboard Component Integration Tests', () => {
     expect(screen.queryByText('释放文件，进入导入流程')).not.toBeInTheDocument();
   });
 
-  it('passes one data file to the import wizard for preview and declines multi-file drops', () => {
+  it('passes one data file to the import wizard for preview and declines multi-file drops', async () => {
     const { container } = renderDashboard();
+    await screen.findByRole('button',{name:'导入数据'});
     const root = container.firstElementChild as HTMLElement;
     const file = new File(['id,name\n1,Alpha'], 'test_data.csv', { type: 'text/csv' });
     const other = new File(['id\n2'], 'other.csv', { type: 'text/csv' });
@@ -192,6 +196,26 @@ describe('Dashboard Component Integration Tests', () => {
       expect(mocks.importFile).not.toHaveBeenCalled();
     } finally {
       window.removeEventListener('duckdb-open-import', openImport);
+    }
+  });
+
+  it('blocks both data and SQL drops before access is known and on a read-only database', async () => {
+    mocks.listDatabases.mockResolvedValueOnce([{name:'memory',persistent:false,readonly:true}]);
+    const {container}=renderDashboard();
+    const root=container.firstElementChild as HTMLElement;
+    const opened=vi.fn();
+    window.addEventListener('duckdb-open-import',opened);
+    const drop=(name:string)=>fireEvent.drop(root,{dataTransfer:{types:['Files'],files:[new File(['id'],name)]}});
+    try {
+      drop('loading.csv');
+      expect(toastService.warning).toHaveBeenCalledWith(expect.stringContaining('权限确认'));
+      await screen.findByText('只读');
+      drop('data.csv');
+      drop('create.sql');
+      expect(toastService.warning).toHaveBeenCalledTimes(3);
+      expect(opened).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('duckdb-open-import',opened);
     }
   });
 

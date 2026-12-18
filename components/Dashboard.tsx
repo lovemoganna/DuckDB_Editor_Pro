@@ -93,6 +93,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onNavigate]);
 
+  const dropWarning = dbMetrics.readOnly
+    ? '当前数据库只读，请切换到可写数据库后再导入'
+    : dbMetrics.readOnly !== false || isRefreshing ? '请等待数据库写入权限确认后再导入' : '';
+
   const handleGlobalDragOver = (e: React.DragEvent) => {
     if (!e.dataTransfer?.types?.includes('Files')) return;
     e.preventDefault();
@@ -112,6 +116,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
     e.preventDefault();
     e.stopPropagation();
 
+    if (dropWarning) {
+      toastService.warning(dropWarning);
+      return;
+    }
     if (files.length > 1) {
       toastService.info('一次请拖入一个文件；Excel 可在导入向导中选择多个工作表');
       return;
@@ -137,10 +145,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <div className="mb-2.5 flex h-12 w-12 items-center justify-center rounded-xl border border-monokai-border bg-monokai-elevated text-monokai-accent">
             <UploadCloud className="h-6 w-6" />
           </div>
-          <h3 className="text-base font-bold tracking-wide text-monokai-fg">释放文件，进入导入流程</h3>
-          <p className="mt-1 font-mono text-xs text-monokai-comment">
-            一次拖入一个文件
-          </p>
+          <h3 className="text-base font-bold tracking-wide text-monokai-fg">{dropWarning || '释放文件，进入导入流程'}</h3>
+          {!dropWarning && <p className="mt-1 font-mono text-xs text-monokai-comment">一次拖入一个文件</p>}
         </div>
       )}
 

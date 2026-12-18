@@ -17,7 +17,7 @@ vi.mock('../Home',()=>({
 }));
 afterEach(cleanup);
 it('retains selection through same-view saves but clears it on view or database switches',()=>{
-  const board={id:'one',items:[],name:'one',createdAt:0,updatedAt:0} as Dashboard;
+  const board={id:'one',items:[{i:'chart',savedQueryId:'q',x:0,y:0,w:6,h:6}],name:'one',createdAt:0,updatedAt:0} as Dashboard;
   const props={metrics:{} as any,tables:[{name:'real',rowCount:1}] as any,queries:[],onNavigate:state.noop,onOpenImport:state.noop,onOpenCreate:state.noop,onOpenSettings:state.noop,onRefresh:state.noop};
   const {rerender}=render(<DataIdeMissionControl {...props} homeDashboard={board}/>);
   fireEvent.click(screen.getByText('选择 USD'));

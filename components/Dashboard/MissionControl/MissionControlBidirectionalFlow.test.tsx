@@ -9,9 +9,10 @@ import { useAppStore } from '../../../hooks/store/useAppStore';
 import { useSqlEditorStore } from '../../../hooks/store/useSqlEditorStore';
 
 const mocks = vi.hoisted(() => ({ tables: [] as string[], counts: {} as Record<string, number>, readQuery: vi.fn(), batch: vi.fn() }));
-const board = vi.hoisted(() => ({ id:'home-current',name:'Analysis',databaseName:'memory',items:[],createdAt:1,updatedAt:1 }));
+const board = vi.hoisted(() => ({ id:'home-default-board::memory',name:'Analysis',databaseName:'memory',items:[],createdAt:1,updatedAt:1 }));
 vi.mock('../../../services/duckdbService', () => ({ duckDBService: {
   query: mocks.readQuery, readQuery: mocks.readQuery, readQueryBatchWithParams: mocks.batch,
+  listDatabases: async () => [{name:"memory",readonly:false,persistent:false}],
   getTables: async () => mocks.tables, getTableSchema: async () => [{name:'id',type:'INTEGER',pk:true}],
   getCurrentCatalogAndSchema: async () => ({catalog:'memory',schema:'main'}),
   listAnalysisContexts: async () => [{id:'memory',label:'memory / main',kind:'database',isCurrent:true}],
@@ -33,7 +34,7 @@ describe('current analysis home data and navigation contract', () => {
     useSqlEditorStore.setState({history:[],tabs:[],activeTabId:''});
     mocks.readQuery.mockImplementation(async (sql:string) => {
       if (sql.startsWith('DESCRIBE')) return [{column_name:'id',column_type:'INTEGER',key:'PRI',null:'NO'}];
-      if (sql.includes('duckdb_tables()')) return mocks.tables.map(table_name => ({database_name:'memory',schema_name:'main',table_name}));
+      if (sql.includes('information_schema.tables') || sql.includes('duckdb_tables()')) return mocks.tables.map(table_name => ({database_name:'memory',schema_name:'main',table_name}));
       if (sql.includes('COUNT(*)')) {
         const table=mocks.tables.find(name=>sql.includes(`"${name}"`));
         return [{cnt:table?mocks.counts[table]:0}];
@@ -55,7 +56,9 @@ describe('current analysis home data and navigation contract', () => {
     mocks.tables=['orders','customers'];mocks.counts={orders:8500,customers:320};
     act(()=>{useAppStore.getState().setTables(mocks.tables);window.dispatchEvent(new Event('duckdb-schema-changed'));});
     view.rerender(renderHome(mocks.tables));
-    await screen.findByText(/2 个数据集 · 8\.8 K 行/);
+    await screen.findByRole('button',{name:/数据表 2 当前 Schema/});
+    expect(mocks.readQuery.mock.calls.some(([sql])=>/COUNT\(\*\)|SUMMARIZE/i.test(sql))).toBe(false);
+    fireEvent.click(await screen.findByRole('button',{name:'创建或打开分析看板'}));
     await screen.findByRole('option',{name:'memory.main.orders'});
     fireEvent.change(screen.getByRole('combobox',{name:'浏览数据集'}),{target:{value:'table:["memory","main","orders"]'}});
     await screen.findByText('memory.main.orders · 明细预览');
@@ -70,7 +73,7 @@ describe('current analysis home data and navigation contract', () => {
     mocks.tables=['orders'];
     act(()=>{useAppStore.getState().setTables(mocks.tables);window.dispatchEvent(new Event('duckdb-schema-changed'));});
     view.rerender(renderHome(mocks.tables));
-    await screen.findByText(/1 个数据集 · 8\.5 K 行/);
+    await screen.findByRole('button',{name:/数据表 1 当前 Schema/});
     await waitFor(()=>expect(screen.queryByRole('option',{name:'memory.main.customers'})).toBeNull());
     expect(screen.queryByRole('alert')).toBeNull();
   });

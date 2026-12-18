@@ -39,7 +39,8 @@ interface AppState {
 
   // Cross-Tab Communication (AI Skills → SQL Editor)
   pendingSql: string;
-  setPendingSql: (sql: string) => void;
+  pendingSqlAutoRun: boolean;
+  setPendingSql: (sql: string, autoRun?: boolean) => void;
   pendingNewQuery: boolean;
   setPendingNewQuery: (value: boolean) => void;
   pendingChartConfig: any;
@@ -116,14 +117,15 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   // Cross-Tab
   pendingSql: '',
+  pendingSqlAutoRun: false,
   pendingNewQuery: false,
   setPendingNewQuery: (value) => set({ pendingNewQuery: value }),
   pendingChartConfig: null,
   pendingAiPanel: null,
-  setPendingSql: (sql) => set({ pendingSql: sql }),
+  setPendingSql: (sql, autoRun = true) => set({ pendingSql: sql, pendingSqlAutoRun: Boolean(sql) && autoRun }),
   setPendingChartConfig: (config) => set({ pendingChartConfig: config }),
   setPendingAiPanel: (panel) => set({ pendingAiPanel: panel }),
-  clearPending: () => set({ pendingSql: '', pendingNewQuery: false, pendingChartConfig: null, pendingAiPanel: null }),
+  clearPending: () => set({ pendingSql: '', pendingSqlAutoRun: false, pendingNewQuery: false, pendingChartConfig: null, pendingAiPanel: null }),
 
   dashboardRefreshTrigger: 0,
   bumpDashboardRefresh: () =>

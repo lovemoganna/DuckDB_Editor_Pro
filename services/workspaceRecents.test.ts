@@ -47,3 +47,13 @@ it('keeps the confirmed switch ahead of a slower initial catalog read',async()=>
   finish({catalog:'stale'});await Promise.resolve();stop();
   expect(readWorkspaceVisits().map(v=>v.catalog)).toEqual(['latest']);
 });
+
+it('tracks schema changes in a single catalog and keeps legacy records readable',async()=>{
+  const {trackWorkspaceVisits,readWorkspaceVisits}=await import('./workspaceRecents');
+  localStorage.setItem('duckdb-workspace-visits-v1',JSON.stringify([{catalog:'old',visitedAt:1}]));
+  const stop=trackWorkspaceVisits(async()=>({catalog:'research',schema:'main'}));
+  await Promise.resolve();
+  window.dispatchEvent(new CustomEvent('duckdb-database-changed',{detail:{catalog:'research',schema:'sales data'}}));
+  stop();
+  expect(readWorkspaceVisits()).toEqual([expect.objectContaining({catalog:'research',schema:'sales data'}),{catalog:'old',visitedAt:1}]);
+});

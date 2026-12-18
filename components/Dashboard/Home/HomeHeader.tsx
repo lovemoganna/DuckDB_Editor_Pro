@@ -60,7 +60,7 @@ export const HomeHeader: React.FC<HomeHeaderProps> = ({
   const dbName = metrics?.databaseName || 'memory';
   const schemaName = metrics?.schemaName || 'main';
   const currentLabel =
-    analysisContexts.find((c) => c.isCurrent)?.label || `${dbName} / ${schemaName}`;
+    analysisContexts.find((c) => c.isCurrent && c.kind === 'database')?.label || `${dbName} / ${schemaName}`;
 
   useEffect(() => {
     if (!dbMenuOpen || !triggerRef.current) {
@@ -108,7 +108,7 @@ export const HomeHeader: React.FC<HomeHeaderProps> = ({
     };
   }, [dbMenuOpen]);
 
-  const contextLine = tables.length > 0 ? `${tables.length} 个数据集 · ${metrics?.formattedTotalRows || '未知'} 行 · 数据规模未应用筛选` : '';
+
 
   return (
     <header className={`${compact?'workspace-scope-control ':''}home-context-header relative z-20 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between select-text pb-1`}>
@@ -139,10 +139,8 @@ export const HomeHeader: React.FC<HomeHeaderProps> = ({
             <ChevronDown className={`h-3 w-3 shrink-0 transition-transform ${dbMenuOpen ? 'rotate-180' : ''}`} />
           </button>
           <span className="workspace-schema"><span>Schema</span><code title={schemaName}>{schemaName}</code></span>
-          <details className="workspace-storage"><summary>{dbName==='memory'?'临时工作区':'已连接'}</summary><div>{dbName==='memory'?'数据位于临时内存库。SQL 草稿、正式分析和数据文件分别保存；长期保留数据请保存或导出数据库文件。':'当前数据库已连接。SQL 草稿与数据文件分别保存，文件位置和持久化状态可在数据库管理中确认。'}<button type="button" onClick={()=>window.dispatchEvent(new CustomEvent('open-project-manager-modal'))}>查看数据库管理</button></div></details>
         </div>
         </>}
-        {!compact&&<p title={contextLine} className="flex flex-wrap gap-x-1 text-xs text-monokai-fg-muted font-sans">{tables.length > 0 && <><span className="whitespace-nowrap">{tables.length} 个数据集 · {metrics?.formattedTotalRows || '未知'} 行</span><span className="whitespace-nowrap">· 数据规模未应用筛选</span></>}</p>}
       </div>
 
       {dbMenuOpen &&

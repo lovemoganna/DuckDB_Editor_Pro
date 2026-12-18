@@ -62,7 +62,7 @@ export const StudioBottomBar: React.FC<StudioBottomBarProps> = ({
 
   if(compact)return <footer className="workspace-status-footer">
     <span className={ready?'workspace-connection-ready':''}><span aria-hidden="true">●</span> {ready?'已连接':'正在连接'}<span className="workspace-status-catalog"> · {runtimeInfo?.currentDatabase||'待连接'}</span></span>
-    <details><summary>运行状态</summary><div className="workspace-runtime-details"><strong>DuckDB {dbVersion}</strong><p>存储模式：{storageMode}</p><p>{tableCount} 张表 · 内存: {memoryDisplay}</p><p>{ready?'引擎就绪':'等待连接'} · {timeStr}</p><button type="button" onClick={handleRefreshClick} aria-label="刷新运行时状态"><RefreshCw size={14} aria-hidden="true"/>刷新运行状态</button></div></details>
+    <details><summary>运行状态</summary><div className="workspace-runtime-details"><strong>DuckDB {dbVersion}</strong><p>存储模式：{storageMode}</p><p>{tableCount} 个表和视图 · 内存: {memoryDisplay}</p><p>{ready?'引擎就绪':'等待连接'} · {timeStr}</p><button type="button" onClick={handleRefreshClick} aria-label="刷新运行时状态"><RefreshCw size={14} aria-hidden="true"/>刷新运行状态</button></div></details>
   </footer>;
 
   return (

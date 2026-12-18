@@ -58,7 +58,7 @@ export interface DataIdeMissionControlProps {
   onOpenExport?: () => void;
   onRefresh: () => void;
   analysisContexts?: Array<{ id: string; label: string; kind: 'schema' | 'database' | 'project'; isCurrent: boolean }>;
-  onSwitchAnalysisContext?: (target: { id: string; kind: 'schema' | 'database' | 'project' }) => void | Promise<void>;
+  onSwitchAnalysisContext?: (target: { id: string; schema?: string; kind: 'schema' | 'database' | 'project' }) => void | Promise<void>;
   isRefreshing?: boolean;
   onShrinkMemory?: () => void;
 }
@@ -93,6 +93,7 @@ export const DataIdeMissionControl: React.FC<DataIdeMissionControlProps> = ({
   onSelectQuery,
   onSelectTableDataFlow,
   onOpenImport,
+  onOpenCreate,
   onRefresh,
   analysisContexts = [],
   onSwitchAnalysisContext,
@@ -152,6 +153,10 @@ export const DataIdeMissionControl: React.FC<DataIdeMissionControlProps> = ({
 
   // Inject Copilot context from home board + recent SQL + hot tables
   useEffect(() => {
+    if (metrics.databaseName && metrics.databaseName !== currentDatabase) {
+      setContext({table:null,tables:[],tab:Tab.DASHBOARD,pin:false});
+      return;
+    }
     const hotTables = tableUsageFrequency.slice(0, 3).map((t) => t.name);
     const seed = hotTables[0] || tables[0]?.name || null;
 
@@ -161,7 +166,7 @@ export const DataIdeMissionControl: React.FC<DataIdeMissionControlProps> = ({
       tab: Tab.DASHBOARD,
       pin: false,
     });
-  }, [homeDashboard?.id, homeDashboard?.items.length, queries[0]?.id, tables, tableUsageFrequency, setContext]);
+  }, [homeDashboard?.id, homeDashboard?.items.length, queries[0]?.id, tables, tableUsageFrequency, setContext, metrics.databaseName, currentDatabase]);
 
   const contextMismatch = Boolean(
     (metrics.databaseName && metrics.databaseName !== currentDatabase) ||
@@ -172,9 +177,13 @@ export const DataIdeMissionControl: React.FC<DataIdeMissionControlProps> = ({
   const inspectionReports = useDataInspection(state => state.reports);
   const checked = Object.values(inspectionReports).filter(report => report.catalog === metrics.databaseName && report.schema === metrics.schemaName && tables.some(table => table.name === report.table));
   const inspectionProblem = checked.find(report => ['issues', 'failed', 'unavailable'].includes(report.status));
-  // Refreshing metadata must not unmount the last available analysis workspace.
-  const hasData = tables.some(table => table.rowCount > 0) || unavailable.length > 0 || Boolean(homeDashboard?.items.length);
-  const showWelcome = !loading && !hasData && !dataError && !homeBoardError;
+  const engineReady = runtimeInfo?.ready !== false;
+  const hasAssets = tables.length > 0;
+  const hasBoard = Boolean(homeDashboard?.items.length);
+  const hasContent = hasAssets || hasBoard;
+  const [boardOpen, setBoardOpen] = useState(false);
+  useEffect(() => setBoardOpen(false), [currentDatabase]);
+  const scopeContexts = contextMismatch ? [] : analysisContexts;
   const panels = useWorkspacePanels('home', 900);
   const resourceId = 'home-resource-panel';
   const closeResources = () => panels.setOpen('left', false);
@@ -202,18 +211,20 @@ export const DataIdeMissionControl: React.FC<DataIdeMissionControlProps> = ({
     <div className={`analysis-home workspace-shell w-full font-sans${panels.open.left && !panels.compact ? ' workspace-shell-with-resources' : ''}`}>
       <WorkspaceSidePanel id={resourceId} label="资源" side="left" open={panels.open.left} compact={panels.compact} onClose={closeResources}
         className="min-w-0" drawerActions={<WorkspaceDatabaseManagement onClick={openDatabaseManagement} />}>
-        <WorkspaceSidebar catalog={currentDatabase} schema={metrics.schemaName||'main'} tables={contextMismatch?[]:tables} contexts={analysisContexts} busy={loading||isRefreshing} error={dataError}
-        scopeControl={<HomeHeader compact metrics={contextMismatch?{...metrics,databaseName:currentDatabase}:metrics} analysisContexts={analysisContexts} onSwitchAnalysisContext={onSwitchAnalysisContext} onNavigate={onNavigate} isRefreshing={isRefreshing}/>}
+        <WorkspaceSidebar catalog={currentDatabase} schema={contextMismatch?'…':metrics.schemaName||'main'} tables={contextMismatch?[]:tables} contexts={scopeContexts} busy={!engineReady||dataLoading||contextMismatch||isRefreshing} error={dataError}
+        scopeControl={<HomeHeader compact metrics={contextMismatch?{...metrics,databaseName:currentDatabase,schemaName:'…'}:metrics} analysisContexts={scopeContexts} onSwitchAnalysisContext={onSwitchAnalysisContext} onNavigate={onNavigate} isRefreshing={isRefreshing}/>}
         onManage={panels.compact ? undefined : openDatabaseManagement} onRetry={onRefresh}
-        onTable={name=>{onSelectTable?.(name);onNavigate(Tab.DATA);}} onSchema={id=>void onSwitchAnalysisContext?.({kind:'schema',id})}/>
+        onStructure={onSelectTableStructure} onQuery={onQuickQuery} onAnalysis={onSelectTableAnalysis}
+        onDatabase={id=>void onSwitchAnalysisContext?.({kind:'database',id})}
+        onTable={name=>onSelectTable ? onSelectTable(name) : onNavigate(Tab.DATA)} onSchema={id=>void onSwitchAnalysisContext?.({kind:'schema',id})}/>
       </WorkspaceSidePanel>
       <div className="workspace-home-main">
 
       <HomeHeader scopeInSidebar
-        metrics={contextMismatch ? {...metrics,databaseName:currentDatabase,formattedTotalRows:'未知'} : metrics}
+        metrics={contextMismatch ? {...metrics,databaseName:currentDatabase,schemaName:'…',formattedTotalRows:'未知'} : metrics}
         tables={contextMismatch ? [] : tables}
         runtimeInfo={runtimeInfo}
-        analysisContexts={analysisContexts}
+        analysisContexts={scopeContexts}
         onSwitchAnalysisContext={onSwitchAnalysisContext}
         onNavigate={onNavigate}
         onGenerateChart={handleGenerateChart}
@@ -226,38 +237,46 @@ export const DataIdeMissionControl: React.FC<DataIdeMissionControlProps> = ({
 
       {homeBoardError && <div role="alert" className="text-monokai-pink">分析读取失败：{homeBoardError}<button className="ml-2 underline" onClick={onRefresh}>重试</button></div>}
       {dataError && <div role="alert" className="text-monokai-pink">数据集元数据读取失败：{dataError}<button className="ml-2 underline" onClick={onRefresh}>重试读取元数据</button></div>}
-      {(loading || isRefreshing) && (
-        <div className={`workspace-load-state ${hasData && !contextMismatch ? 'workspace-load-state-refresh' : ''}`}>
-          <p role="status" className="text-monokai-fg-muted">
-            {hasData && !contextMismatch ? '正在更新分析，当前视图保持可用…' : contextMismatch ? '正在切换数据源，加载分析…' : '正在加载分析工作台…'}
-          </p>
-          {(!hasData || contextMismatch) && <div className="workspace-load-placeholder" aria-hidden="true">
-            <div /><div /><div />
-          </div>}
-        </div>
-      )}
-      <WorkspaceWelcome
-        showWelcome={showWelcome}
-        onImport={contextMismatch ? undefined : onOpenImport}
-        onNewQuery={handleNewQuery}
-      />
-      {!loading && !dataError && !homeBoardError && <WorkspaceResume catalog={currentDatabase} schema={metrics.schemaName || 'main'} history={allHistoryItems} revision={dashboardRefreshTrigger}
-        contexts={analysisContexts} onDatabase={catalog=>onSwitchAnalysisContext?.({kind:'database',id:catalog})}
+      {!engineReady && <p role="alert">引擎未就绪 <button onClick={onRefresh}>重新连接</button></p>}
+      {runtimeInfo?.persistenceError && <p role="alert">存储异常：{runtimeInfo.persistenceError} <button onClick={openDatabaseManagement}>检查数据库</button></p>}
+      {!contextMismatch && metrics.historyError && <p role="alert">历史读取失败：{metrics.historyError} <button onClick={onRefresh}>重试</button></p>}
+      {engineReady && !contextMismatch && <WorkspaceResume catalog={currentDatabase} schema={metrics.schemaName || 'main'} history={allHistoryItems} revision={dashboardRefreshTrigger}
+        overview={summary => <WorkspaceWelcome
+          showWelcome={summary.complete && !summary.hasWork && !hasAssets && !hasBoard && !loading && !isRefreshing && !dataError && !homeBoardError && !metrics.historyError && metrics.readOnly === false}
+          tables={dataError || (dataLoading && !hasAssets) ? undefined : tables}
+          metrics={metrics} summary={summary} onManage={openDatabaseManagement}
+          onImport={onOpenImport} onNewQuery={handleNewQuery} onCreate={onOpenCreate} onNavigate={onNavigate}
+        />}
+        contexts={scopeContexts} onDatabase={(catalog,schema)=>onSwitchAnalysisContext?.({kind:'database',id:catalog,schema})}
         onManageDatabases={()=>window.dispatchEvent(new CustomEvent('open-project-manager-modal'))}
         onDraft={async (tabId,draftSchema)=>{
           if (!await restoreQueryScope(draftSchema)) return;
           try {if(!await activateDraftTab(currentDatabase,tabId))return;}
           catch {toastService.warning('无法恢复该草稿，请刷新后重试');return;}
+          if (useAppStore.getState().currentDatabase !== currentDatabase) return;
           useAppStore.getState().clearPending();
           onNavigate(Tab.SQL);
         }}
         onAllQueries={()=>onNavigate(Tab.HISTORY)} onAllAnalyses={()=>onNavigate(Tab.ANALYSIS_HUB)}
         onQuery={async (sql,querySchema)=>{
           if (!await restoreQueryScope(querySchema)) return;
+          useAppStore.getState().clearPending();
           if(!querySchema) toastService.info('此历史查询未记录 Schema，执行前请核对分析范围');
           onSelectQuery?.(sql,false);
         }} onAnalysis={record=>openAnalysis({...record,analysisId:record.id})}/> }
-      {hasData && !contextMismatch && <>
+      {(loading || isRefreshing) && (
+        <div className={`workspace-load-state ${hasContent && !contextMismatch ? 'workspace-load-state-refresh' : ''}`}>
+          <p role="status" className="text-monokai-fg-muted">
+            {hasContent && !contextMismatch ? '正在更新分析，当前视图保持可用…' : contextMismatch ? '正在切换数据源，加载分析…' : '正在加载分析工作台…'}
+          </p>
+          {contextMismatch && <div className="workspace-load-placeholder" aria-hidden="true">
+            <div /><div /><div />
+          </div>}
+        </div>
+      )}
+      {engineReady && !contextMismatch && homeDashboard && !hasBoard && !boardOpen &&
+        <button type="button" className="studio-board-toggle" onClick={() => setBoardOpen(true)}>创建或打开分析看板</button>}
+      {engineReady && !contextMismatch && (hasBoard || boardOpen) && homeDashboard && (
 
       <HomeBoardCanvas
         key={currentDatabase}
@@ -268,6 +287,8 @@ export const DataIdeMissionControl: React.FC<DataIdeMissionControlProps> = ({
         onSelectTable={onSelectTable} onSelectTableStructure={onSelectTableStructure} onSelectTableDataFlow={onSelectTableDataFlow}
       />
 
+      )}
+      {hasAssets && !contextMismatch && <>
       <nav aria-label="数据状态与详情" className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-monokai-border pt-2 text-monokai-comment">
         {checked.length > 0 && <span className={inspectionProblem ? 'text-monokai-pink' : undefined}>
           最近检查：{checked.length} / {tables.length} 个数据集 · {inspectionProblem ? inspectionProblem.status === 'issues' ? '发现规则失败' : '检查未完成' : '已检查范围未发现规则失败'}
@@ -280,7 +301,7 @@ export const DataIdeMissionControl: React.FC<DataIdeMissionControlProps> = ({
         <details><summary>查看失败原因</summary>{unavailable.map(table => <p key={table.name}>{table.name}：{table.metadataError}</p>)}</details>
       </div>}
       </>}
-      {!hasData && metrics.errorCount > 0 && <button className="text-monokai-pink" onClick={() => onNavigate(Tab.HISTORY)}>查看失败查询（{metrics.errorCount}）</button>}
+      {!contextMismatch && !hasContent && metrics.errorCount > 0 && <button className="text-monokai-pink" onClick={() => onNavigate(Tab.HISTORY)}>查看失败查询（{metrics.errorCount}）</button>}
       </div>
     </div>
   );

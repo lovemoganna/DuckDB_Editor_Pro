@@ -619,7 +619,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         void handleExecuteQuery(initialSql, explain, false, newId);
       }, 50);
     }
-  }, [tabs.length, handleExecuteQuery]);
+  }, [tabs.length, handleExecuteQuery, catalogContext.schema]);
 
   useEffect(() => {
     if (loadedCatalog !== activeCatalog || !pendingNewQuery) return;
@@ -639,7 +639,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       handleAddTab(
         sqlToInject,
         openForChart ? '可视化查询' : openForAi ? '待解释查询' : '注入查询',
-        !openForAi,
+        !openForAi && useAppStore.getState().pendingSqlAutoRun,
       );
       setPendingSql('');
       if (openForChart) {

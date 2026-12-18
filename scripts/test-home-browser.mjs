@@ -31,6 +31,136 @@ try {
   await page.goto(base,{waitUntil:'commit',timeout:60000});
   await page.getByRole('banner',{name:'全局工作区顶栏'}).waitFor({timeout:120000});
   const prefix=new URL(base).pathname;
+  const sizes=[[1440,900],[1920,1080],[2560,1440],[1280,900],[1024,900],[768,1000],[390,844]];
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const welcome=page.getByText('从数据开始',{exact:true});
+  const home=()=>page.getByRole('tab',{name:/仪表盘/}).click();
+  const editor=page.getByRole('textbox',{name:'SQL 查询编辑器'});
+  const verifyEditor=async sql=>{
+    await editor.waitFor();
+    await page.waitForFunction(sql=>Array.from(document.querySelectorAll('.cm-content .cm-line'),el=>el.textContent).join('\n')===sql,sql);
+  };
+  const inspectWorkspace=async(state,controls)=>{
+    for(const theme of ['dark','light']){
+      const toggle=button(theme==='light'?'切换为浅色模式':'切换为深色模式');
+      if(await toggle.count())await toggle.click();
+      for(const [width,height] of sizes){
+        await page.setViewportSize({width,height});
+        await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1 &&
+          [...document.querySelectorAll('.workspace-home-main,.workspace-resume')].every(el=>el.scrollWidth<=el.clientWidth+1)),state+' overflow '+width);
+        for(const control of controls){
+          const bounds=await control.boundingBox();
+          assert.ok(bounds&&bounds.width&&bounds.x>=0&&bounds.x+bounds.width<=width+1&&
+            (width<1280||(bounds.y>=0&&bounds.y+bounds.height<=height)),state+' unreachable control '+width+' '+control);
+        }
+        await page.screenshot({path:path.join(output,`workspace-${state}-${theme}-${width}.png`),animations:'disabled'});
+      }
+      await page.setViewportSize({width:1440,height:900});
+    }
+  };
+  await welcome.waitFor();
+  await inspectWorkspace('fresh',[button('新建查询'),button('导入数据'),button('新建数据表')]);
+  await button('导入数据').click();
+  await page.getByRole('heading',{name:/数据导入/}).waitFor();
+  await button('取消').click();
+  await button('新建数据表').click();
+  await page.getByText('新建数据表 (Create Table)',{exact:true}).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByText('新建数据表 (Create Table)',{exact:true}).waitFor({state:'hidden'});
+  check('fresh workspace in both themes and seven sizes opens import and create table');
+  const resources=page.locator('#home-resource-panel');
+  const resource=name=>resources.getByText(name,{exact:true}).first();
+  const createResource=sql=>page.evaluate(async({prefix,sql})=>{
+    const {duckDBService}=await import(`${prefix}services/duckdbService.ts`);
+    await duckDBService.query(sql);
+    window.dispatchEvent(new CustomEvent('duckdb-schema-changed'));
+  },{prefix,sql});
+  await createResource('CREATE TABLE home_empty(sample INTEGER)');
+  await resource('home_empty').waitFor();
+  await welcome.waitFor({state:'hidden'});
+  await createResource('CREATE VIEW home_projection AS SELECT * FROM home_empty');
+  await resource('home_projection').waitFor();
+  const search=resources.getByRole('searchbox');
+  await search.fill('projection');
+  await resource('home_empty').waitFor({state:'hidden'});
+  await resource('home_projection').waitFor();
+  await search.fill('');
+  await button('数据表 1 当前 Schema').waitFor();
+  await button('视图 1 当前 Schema').waitFor();
+  await button('更多操作 home_empty').click();
+  for (const label of ['查看结构', '查前 100 行', '分析']) {
+    assert.ok(await button(label+' home_empty').isEnabled());
+  }
+  await button('查看结构 home_empty').click();
+  await page.locator('.workspace-home-main').waitFor({state:'hidden'});
+  await page.getByText('home_empty',{exact:true}).first().waitFor();
+  await home();
+  await resource('home_empty').waitFor();
+  await button('资源').click();
+  await resources.waitFor({state:'hidden'});
+  await button('资源').click();
+  await resource('home_empty').click();
+  await page.locator('.workspace-home-main').waitFor({state:'hidden'});
+  await page.getByText('home_empty',{exact:true}).first().waitFor();
+  await home();
+  await resource('home_empty').waitFor();
+  check('zero-row table exits onboarding, opens the browser, and survives resource search alongside a view');
+
+  // A write whose accidental replay can be detected in the engine even without a history entry.
+  const writeSql='CREATE TABLE unintended_replay AS SELECT 1 AS value';
+  await page.reload({waitUntil:'commit'});
+  await welcome.waitFor({timeout:90000});
+  await createResource('CREATE SCHEMA prior_work');
+  await resources.getByRole('button',{name:'prior_work'}).waitFor();
+  await page.evaluate(async({prefix,writeSql})=>{
+    const {useSqlEditorStore}=await import(`${prefix}hooks/store/useSqlEditorStore.ts`);
+    useSqlEditorStore.getState().addHistory({id:'home-write',sql:writeSql,status:'success',timestamp:Date.now(),databaseName:'memory',schemaName:'prior_work',executionTime:1,rowCount:1});
+  },{prefix,writeSql});
+  const restore=page.getByRole('button',{name:/载入查询 CREATE TABLE unintended_replay/});
+  await restore.waitFor();
+  await welcome.waitFor({state:'hidden'});
+  await restore.click();
+  await verifyEditor(writeSql);
+  const currentScope=()=>page.evaluate(async prefix=>(await import(`${prefix}services/duckdbService.ts`)).duckDBService.getCurrentCatalogAndSchema(),prefix);
+  assert.deepEqual(await currentScope(),{catalog:'memory',schema:'prior_work'});
+  // Exercise delayed editor effects before changing the document or unmounting it.
+  await page.waitForTimeout(500);
+  const assertNotReplayed=async()=>assert.deepEqual(await page.evaluate(async prefix=>{
+    const {duckDBService}=await import(`${prefix}services/duckdbService.ts`);
+    const {useSqlEditorStore}=await import(`${prefix}hooks/store/useSqlEditorStore.ts`);
+    const tables=await duckDBService.query("SELECT table_name FROM information_schema.tables WHERE table_name='unintended_replay'");
+    return {tables,history:useSqlEditorStore.getState().history.length};
+  },prefix),{tables:[],history:1});
+  await assertNotReplayed();
+  const draftSql='SELECT 75 AS restored_draft';
+  await editor.fill(draftSql);
+  await verifyEditor(draftSql);
+  await home();
+  const draft=page.getByRole('button',{name:/^继续编辑 /}).first();
+  await draft.waitFor();
+  await page.waitForFunction(async({prefix,draftSql})=>{
+    const {dbService}=await import(`${prefix}services/dbService.ts`);
+    return (await dbService.getDomainSetting('workbench-workspace','memory'))?.tabs.some(tab=>tab.isDirty&&tab.sql===draftSql);
+  },{prefix,draftSql});
+  await assertNotReplayed();
+  await page.reload({waitUntil:'commit'});
+  await draft.waitFor({timeout:90000});
+  await welcome.waitFor({state:'hidden'});
+  // The temporary schema is gone. A failed restore must not open the wrong schema.
+  await draft.click();
+  await page.getByText(/查询环境未能恢复/).first().waitFor();
+  assert.equal((await currentScope()).schema,'main');
+  await createResource('CREATE SCHEMA prior_work');
+  await resources.getByRole('button',{name:'prior_work'}).waitFor();
+  await page.locator('.resume-draft').getByText(draftSql,{exact:true}).waitFor();
+  await inspectWorkspace('recent',[button('新建查询'),button('导入数据'),draft,restore]);
+  await draft.click();
+  await verifyEditor(draftSql);
+  assert.equal((await currentScope()).schema,'prior_work');
+  await home();
+  await draft.waitFor();
+  check('history-only workspace loads a write without replay and restores edited SQL after reload');
   await page.evaluate(async({prefix,catalog})=>{
     const {duckDBService:engine}=await import(`${prefix}services/duckdbService.ts`);
     const {dbService:db}=await import(`${prefix}services/dbService.ts`);
@@ -58,7 +188,7 @@ try {
     window.dispatchEvent(new CustomEvent('duckdb-schema-changed'));
   },{prefix,catalog});
   const selectDatabase=async name=>{
-    await page.getByRole('button',{name:/^(内存库|持久库) ·/}).first().click();
+    await resources.locator('button[aria-haspopup="listbox"]').first().click();
     await page.getByRole('option').filter({hasText:name}).first().click();
   };
   await selectDatabase(catalog);
@@ -69,6 +199,19 @@ try {
     assert.equal(await cards.count(),count);
   };
   await loaded(1);
+  await page.locator('.studio-storage').getByText('只读',{exact:true}).waitFor();
+  assert.equal(await button('导入数据').count(),0);
+  assert.equal(await button('新建数据表').count(),0);
+  assert.equal(await draft.count(),0);
+  assert.equal(await restore.count(),0);
+  await page.locator('.workspace-home-main').evaluate(el=>{
+    const dataTransfer=new DataTransfer();
+    dataTransfer.items.add(new File(['id'], 'blocked.csv',{type:'text/csv'}));
+    el.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer}));
+  });
+  await page.getByText('当前数据库只读，请切换到可写数据库后再导入',{exact:true}).first().waitFor();
+  assert.equal(await page.getByRole('heading',{name:/数据导入/}).count(),0);
+  check('read-only database switch hides the memory draft and query');
   assert.ok((await page.locator('[data-build-id]').first().getAttribute('data-build-id'))?.includes('-'));
   check('formal home loads its readonly DuckDB fixture and exposes build identity');
   const geometry=async()=>{
@@ -96,8 +239,8 @@ try {
     for(const theme of ['dark','light']) {
       const toggle=page.getByRole('button',{name:theme==='light'?'切换为浅色模式':'切换为深色模式',exact:true});
       if(await toggle.count())await toggle.click();
-      for(const width of [1440,1280,1024,768,390]) {
-        await page.setViewportSize({width,height:1000});await geometry();
+      for(const [width,height] of sizes) {
+        await page.setViewportSize({width,height});await geometry();
         await page.screenshot({path:path.join(output,`home-${count}-${theme}-${width}.png`)});
       }
     }
@@ -105,7 +248,7 @@ try {
       const {dbService}=await import(`${prefix}services/dbService.ts`);return (await dbService.getDashboards(catalog)).find(b=>b.id===`home-real-${count}`).items;
     },{prefix,catalog,count});
     assert.deepEqual(after,saved);
-    check(`${count} real widgets: both themes, five widths, painted charts, no overlap/overflow, saved layout unchanged`);
+    check(`${count} real widgets: both themes, seven widths, painted charts, no overlap/overflow, saved layout unchanged`);
   }
   await page.setViewportSize({width:1440,height:1000});await selectView(12);
   await page.getByRole('button',{name:/AI 助手/}).first().click();
@@ -148,7 +291,9 @@ try {
   },{prefix,catalog}),savedEdit);
   check('formal fullscreen, resize, save, lock and reload/reattach preserve saved geometry');
   await selectDatabase('memory');await cards.first().waitFor({state:'detached',timeout:60000});
+  await draft.waitFor();await restore.waitFor();
   await selectDatabase(catalog);await loaded(12);
+  assert.equal(await draft.count(),0);assert.equal(await restore.count(),0);
   check('database switch removes prior widgets and restores the selected persisted view');
   await page.getByRole('combobox',{name:'工作台视图'}).selectOption('home-real-repair');await loaded(2);await geometry();
   await page.getByRole('button',{name:'视图设置',exact:true}).click();
@@ -164,6 +309,19 @@ try {
   await page.getByRole('button',{name:'重试',exact:true}).waitFor();
   assert.equal(await cards.count(),2);await geometry();
   check('real empty result and SQL error remain confined to their cards');
+  await createResource("ATTACH ':memory:' AS resume_catalog");
+  await selectDatabase('resume_catalog');
+  await page.locator('.workspace-active-path').filter({hasText:'resume_catalog'}).waitFor();
+  await createResource("CREATE SCHEMA project_data");
+  await resources.getByRole('button',{name:'project_data',exact:true}).click();
+  await page.locator('.workspace-current-schema').getByText('project_data').waitFor();
+  await createResource('CREATE TABLE scoped_asset(id INTEGER)');
+  await resource('scoped_asset').waitFor();
+  await selectDatabase('memory');
+  await button('打开数据库 resume_catalog').click();
+  await resource('scoped_asset').waitFor();
+  assert.deepEqual(await currentScope(),{catalog:'resume_catalog',schema:'project_data'});
+  check('recent database restores the last schema and its resources');
   await writeFile(path.join(output,'results.json'),JSON.stringify({passed:true,checks,errors},null,2));
 } catch(error) {
   await page?.screenshot({path:path.join(output,'failure.png')}).catch(()=>{});

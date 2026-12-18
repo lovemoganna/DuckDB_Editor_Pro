@@ -750,8 +750,7 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
           variant="filled"
         />
 
-        {/* Create Table Button */}
-        <ToolButton
+        {activeTab !== Tab.DASHBOARD && <ToolButton
           icon={<TablePhosphor size={15} />}
           label="新建表"
           onClick={() => {
@@ -761,7 +760,7 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
             closeMenus();
           }}
           variant="default"
-        />
+        />}
 
         {/* Database Dropdown */}
         <div ref={dbDropdownRef} className="workspace-global-database relative shrink-0">

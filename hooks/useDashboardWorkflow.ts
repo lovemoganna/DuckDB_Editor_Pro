@@ -9,7 +9,7 @@ import { toastService } from '../services/toastService';
 import { seedDemoWorkbenchData } from '../components/Workbench/seedWorkbenchData';
 import { computeVizHint, extractTablesFromSql } from '../services/queryVizHint';
 import { getOrCreateHomeDashboard } from '../services/homeDashboardService';
-import { ensureDynamicHome } from '../services/dynamicHome';
+
 import { importSqlWorkspace } from '../services/sqlWorkspaceService';
 import { dbService } from '../services/dbService';
 import { resolveMemoryMetrics } from '../utils/memoryMetrics';
@@ -80,6 +80,9 @@ export interface TableVolumeDistribution {
 }
 
 export interface DashboardDbMetrics {
+  readOnly?: boolean;
+  catalogStorage?: 'memory' | 'file' | 'opfs';
+  historyError?: string;
   databaseName: string;
   databaseCount: number;
   schemaName: string;
@@ -184,7 +187,7 @@ export function useDashboardWorkflow(
 
   // 1. Table Details
   const [tableDetails, setTableDetails] = useState<TableItemDetail[]>([]);
-  const [loadingDetails, setLoadingDetails] = useState(false);
+  const [loadingDetails, setLoadingDetails] = useState(true);
   const [tableDetailsError, setTableDetailsError] = useState('');
   const [selectedTable, setSelectedTable] = useState<string>(tables[0] || '');
   const [peekTableName, setPeekTableName] = useState<string | null>(null);
@@ -193,7 +196,7 @@ export function useDashboardWorkflow(
   // 2. Views and Types
   const [viewNames, setViewNames] = useState<string[]>([]);
   const [databaseCount, setDatabaseCount] = useState<number>(1);
-  const [databaseName, setDatabaseName] = useState<string>('main');
+  const [databaseName, setDatabaseName] = useState<string>(() => useAppStore.getState().currentDatabase);
   const [schemaName, setSchemaName] = useState<string>('main');
   const [analysisContexts, setAnalysisContexts] = useState<
     Array<{ id: string; label: string; kind: 'schema' | 'database' | 'project'; isCurrent: boolean }>
@@ -244,7 +247,8 @@ export function useDashboardWorkflow(
   const [rawPragmaMemoryLimit, setRawPragmaMemoryLimit] = useState<string>('Unknown');
 
   // 10. Quality Issues Stats
-  const [qualityStats, setQualityStats] = useState<QualityIssueSummary>({
+  const [qualityStats] = useState<QualityIssueSummary>({
+    status: 'not_checked',
     missingPkCount: 0,
     missingPkTables: [],
     nullAnomalyCount: 0,
@@ -266,169 +270,66 @@ export function useDashboardWorkflow(
   }, [tables, selectedTable]);
 
   const currentCatalog = useAppStore(state => state.currentDatabase);
-  // Load Real Table & View Details from DuckDB
+  const [catalogInfo, setCatalogInfo] = useState<Pick<DashboardDbMetrics, 'readOnly' | 'catalogStorage'>>({});
+  const [historyError, setHistoryError] = useState('');
+  const metadataGeneration = useRef(0);
+  // Read catalog metadata once, including empty tables, without evaluating views.
   const refreshTableDetails = useCallback(async () => {
-    const ownerAtStart = useAppStore.getState().currentDatabase;
-    setTableDetailsError('');
-    if (!tables || tables.length === 0) {
-      try {
-        const scope = await duckDBService.getCurrentCatalogAndSchema();
-        if (useAppStore.getState().currentDatabase !== ownerAtStart) return;
-        setDatabaseName(scope.catalog);
-        setSchemaName(scope.schema);
-        setAnalysisContexts(await duckDBService.listAnalysisContexts());
-      } catch {
-        setDatabaseName(ownerAtStart || 'memory');
-        setAnalysisContexts([]);
-      }
-      setTableDetails([]);
-      setViewNames([]);
-      setQualityStats({
-        missingPkCount: 0,
-        missingPkTables: [],
-        nullAnomalyCount: 0,
-        nullAnomalyDetails: [],
-        totalAnalyzedTables: 0,
-        overallHealth: 'clean',
-      });
-      setLoadingDetails(false);
-      return;
-    }
     if (duckDBService.isBatchRunning?.()) return;
+    const generation = ++metadataGeneration.current;
+    const owner = useAppStore.getState().currentDatabase;
+    const active = () => generation === metadataGeneration.current && useAppStore.getState().currentDatabase === owner;
     setLoadingDetails(true);
+    setTableDetailsError('');
     try {
-      // One scope for all metadata in this snapshot.
-      const inspectionScope = await duckDBService.getCurrentCatalogAndSchema();
-      if (inspectionScope.catalog !== ownerAtStart || useAppStore.getState().currentDatabase !== ownerAtStart) return;
-      // 1. Check current database / schema and switchable contexts
-      try {
-        const cur = inspectionScope;
-        setDatabaseName(cur.catalog && cur.catalog !== 'memory' ? cur.catalog : cur.catalog || 'main');
-        setSchemaName(cur.schema || 'main');
-        const dbs = await duckDBService.readQuery(`SELECT database_name FROM duckdb_databases()`);
-        setDatabaseCount(dbs?.length || 1);
-        const contexts = await duckDBService.listAnalysisContexts();
-        setAnalysisContexts(contexts);
-      } catch {
-        setDatabaseCount(1);
-        setDatabaseName(useAppStore.getState().currentDatabase || 'memory');
-        setSchemaName('main');
-        setAnalysisContexts([]);
-      }
-
-      // 2. Check views (using standard schema_name with fallback to information_schema)
-      let foundViews: string[] = [];
-      try {
-        const viewsRes = await duckDBService.readQuery(
-          `SELECT view_name FROM duckdb_views() WHERE database_name = '${inspectionScope.catalog.replace(/'/g, "''")}' AND schema_name = '${inspectionScope.schema.replace(/'/g, "''")}'`
-        );
-        foundViews = (viewsRes || []).map((v: any) => String(v.view_name || ''));
-      } catch {
-        try {
-          const altViews = await duckDBService.readQuery(
-            `SELECT table_name FROM information_schema.tables WHERE table_type = 'VIEW' AND table_catalog = '${inspectionScope.catalog.replace(/'/g, "''")}' AND table_schema = '${inspectionScope.schema.replace(/'/g, "''")}'`
-          );
-          foundViews = (altViews || []).map((v: any) => String(v.table_name || ''));
-        } catch {
-          foundViews = [];
-        }
-      }
-      setViewNames(foundViews);
-
-      // 3. Pragma database size for real memory / storage
-      try {
-        const sizeRes = await duckDBService.readQuery(`CALL pragma_database_size()`);
-        if (sizeRes && sizeRes.length > 0) {
-          setRawPragmaMemory(String(sizeRes[0].memory_usage ?? 'Unknown'));
-          setRawPragmaMemoryLimit(String(sizeRes[0].memory_limit ?? 'Unknown'));
-        }
-      } catch {
-        setRawPragmaMemory('Unknown');
-        setRawPragmaMemoryLimit('Unknown');
-      }
-
-      // 4. Per-table inspection
-      const details: TableItemDetail[] = [];
-      let missingPks: string[] = [];
-      let nullAnomalies: Array<{ table: string; column: string; nullCount: number; nullRate: number }> = [];
-
-      for (const t of tables) {
-        if (duckDBService.isBatchRunning?.()) break;
-        const isView = foundViews.includes(t);
-        const source = [inspectionScope.catalog, inspectionScope.schema, t].map(quoteIdent).join('.');
-        let count = Number.NaN;
-        let metadataError = '';
-        try {
-          const res = await duckDBService.readQuery(`SELECT COUNT(*) as cnt FROM ${source}`);
-          if (res[0]?.cnt == null) throw new Error('查询未返回行数');
-          count = Number(res[0].cnt);
-        } catch (error) {
-          metadataError = String((error as Error).message);
-        }
-
-        let colCount = 0;
-        let hasPk = false;
-        let columns: any[] = [];
-        try {
-          const described = await duckDBService.readQuery(`DESCRIBE SELECT * FROM ${source}`);
-          columns = described.map(column => ({ name: column.column_name, type: column.column_type, pk: column.key === 'PRI', notnull: column.null === 'NO' }));
-          colCount = columns.length || 0;
-          hasPk = columns.some((c: any) => Boolean(c.pk));
-        } catch (error) { metadataError = [metadataError, String((error as Error).message)].filter(Boolean).join('；'); }
-
-        if (!hasPk && !isView) {
-          missingPks.push(t);
-        }
-
-        const estimatedBytes = Number.NaN;
-        const displaySize = '未知';
-        const now = new Date();
-        const displayUpdated = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-
-        details.push({
-          name: t,
-          schema: inspectionScope.schema,
-          metadataStatus: metadataError ? 'unavailable' : 'available',
-          metadataError: metadataError || undefined,
-          rowCount: count,
-          formattedRowCount: Number.isFinite(count) ? count.toLocaleString() : '未知',
-          sizeBytes: estimatedBytes,
-          formattedSize: displaySize,
-          updatedAt: '—',
-          scannedAt: displayUpdated,
-          type: isView ? 'view' : 'table',
-          columnCount: colCount,
-          hasPrimaryKey: hasPk,
-          columns: columns.map((c: any) => ({
-            name: String(c.name || ''),
-            type: String(c.type || ''),
-            isPrimaryKey: Boolean(c.pk),
-            nullable: !c.notnull,
-          })),
-        });
-      }
-
-      if (useAppStore.getState().currentDatabase !== ownerAtStart) return;
-      setTableDetails(details);
-      setQualityStats({
-        status: 'not_checked',
-        missingPkCount: missingPks.length,
-        missingPkTables: missingPks,
-        nullAnomalyCount: nullAnomalies.length,
-        nullAnomalyDetails: nullAnomalies,
-        totalAnalyzedTables: details.length,
-        overallHealth: 'clean',
+      const scope = await duckDBService.getCurrentCatalogAndSchema();
+      if (!active()) return;
+      if (scope.catalog !== owner) throw new Error('引擎连接与当前数据库不一致');
+      const dbs = await duckDBService.listDatabases();
+      if (!active()) return;
+      const [contexts, rows] = await Promise.all([
+        duckDBService.listAnalysisContexts({current:scope, dbs}),
+        duckDBService.query(`SELECT table_name, table_type FROM information_schema.tables
+          WHERE table_catalog = '${owner.replace(/'/g, "''")}'
+            AND table_schema = '${scope.schema.replace(/'/g, "''")}'
+            AND table_schema NOT IN ('information_schema','pg_catalog','__studio')
+          ORDER BY table_name`),
+      ]);
+      if (!active()) return;
+      const db = dbs.find(d => d.name === owner);
+      setCatalogInfo({
+        readOnly: db?.readonly,
+        catalogStorage: !db ? undefined : !db.persistent ? 'memory' : db.path?.startsWith('opfs://') ? 'opfs' : 'file',
       });
-    } catch (e) {
-      if (useAppStore.getState().currentDatabase === ownerAtStart) setTableDetailsError(String((e as Error).message));
-      console.error('[useDashboardWorkflow] Failed to load table details', e);
+      setDatabaseName(owner);
+      setSchemaName(scope.schema);
+      setDatabaseCount(dbs.length);
+      setAnalysisContexts(contexts.filter(c => c.kind !== 'schema' || c.id !== '__studio'));
+      const details: TableItemDetail[] = rows.filter(row => !String(row.table_name).startsWith('_sys_')).map(row => ({
+        name: String(row.table_name), schema: scope.schema,
+        type: row.table_type === 'VIEW' ? 'view' : 'table',
+        rowCount: Number.NaN, formattedRowCount: '未知',
+        sizeBytes: Number.NaN, formattedSize: '未知', updatedAt: '—',
+      }));
+      setTableDetails(details);
+      setViewNames(details.filter(t => t.type === 'view').map(t => t.name));
+    } catch (error) {
+      if (!active()) return;
+      setDatabaseName(owner);
+      setTableDetails([]);
+      setAnalysisContexts([]);
+      setCatalogInfo({});
+      setViewNames([]);
+      setTableDetailsError(String((error as Error).message || error));
+      setSchemaName('未知');
     } finally {
-      setLoadingDetails(false);
+      if (active()) setLoadingDetails(false);
     }
   }, [tables, currentCatalog]);
 
   useEffect(() => {
-    refreshTableDetails();
+    void refreshTableDetails();
+    return () => { metadataGeneration.current++; };
   }, [refreshTableDetails]);
 
   // Load Schema for Selected Table
@@ -502,6 +403,7 @@ export function useDashboardWorkflow(
   // Sync Real Queries from useSqlEditorStore / localStorage
   const refreshRecentQueries = useCallback(() => {
     let sourceItems: QueryHistoryItem[] = [];
+    setHistoryError('');
     if (storeHistory && storeHistory.length > 0) {
       sourceItems = storeHistory;
     } else {
@@ -509,12 +411,13 @@ export function useDashboardWorkflow(
         const raw = localStorage.getItem('duckdb_sql_history');
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) sourceItems = parsed;
+          if (!Array.isArray(parsed)) throw new Error('历史记录格式错误');
+          sourceItems = parsed;
         }
-      } catch {}
+      } catch (error) { setHistoryError(String((error as Error).message)); }
     }
 
-    sourceItems = sourceItems.filter((item) => (item.databaseName || 'duckdb_manager_workspace') === currentCatalog);
+    sourceItems = sourceItems.filter((item) => item && typeof item.sql === 'string' && (item.databaseName || 'duckdb_manager_workspace') === currentCatalog);
     if (sourceItems.length > 0) {
       setAllHistoryItems(sourceItems);
       const savedQueries = useSqlEditorStore.getState().savedQueries || [];
@@ -591,76 +494,28 @@ export function useDashboardWorkflow(
     };
   }, [refreshRecentQueries, bumpDashboardRefresh]);
 
-  const seedToastShownRef = useRef(false);
-  const homeEnsureInflightRef = useRef<Promise<void> | null>(null);
-  const homeEnsureCatalogRef = useRef<string | null>(null);
-  const refreshTableDetailsRef = useRef(refreshTableDetails);
-  refreshTableDetailsRef.current = refreshTableDetails;
-
   const boardReloadGeneration = useRef(0);
-  const reloadHomeBoardOnly = useCallback(async () => {
+  const refreshHomeDashboard = useCallback(async () => {
     const generation = ++boardReloadGeneration.current;
+    const catalog = useAppStore.getState().currentDatabase;
+    const active = () => generation === boardReloadGeneration.current && useAppStore.getState().currentDatabase === catalog;
+    setHomeBoardLoading(true);
+    setHomeBoardError('');
     try {
-      const catalog = useAppStore.getState().currentDatabase;
       const board = await getOrCreateHomeDashboard();
-      if (generation === boardReloadGeneration.current && useAppStore.getState().currentDatabase === catalog) setHomeDashboard(board);
-    } catch (e) {
-      console.error('[useDashboardWorkflow] Failed to reload home board', e);
+      if (active()) setHomeDashboard(board);
+    } catch (error) {
+      if (active()) setHomeBoardError(String((error as Error).message || error));
+    } finally {
+      if (active()) setHomeBoardLoading(false);
     }
   }, []);
-
-  const refreshHomeDashboard = useCallback(async () => {
-    if (homeEnsureInflightRef.current) {
-      const previousCatalog = homeEnsureCatalogRef.current;
-      await homeEnsureInflightRef.current;
-      if (previousCatalog === useAppStore.getState().currentDatabase) return;
-    }
-
-    homeEnsureCatalogRef.current = useAppStore.getState().currentDatabase;
-
-    const run = (async () => {
-      const catalog = useAppStore.getState().currentDatabase;
-      setHomeBoardLoading(true);
-      setHomeBoardError('');
-      try {
-        const ensured = await ensureDynamicHome();
-        if (useAppStore.getState().currentDatabase !== catalog) return;
-        if (ensured.widgetsAdded > 0 && !seedToastShownRef.current) {
-          seedToastShownRef.current = true;
-          toastService.success(`已添加 ${ensured.widgetsAdded} 个可编辑分析组件`);
-        }
-        setHomeDashboard(ensured.board);
-        // Render new instances from their current source definitions.
-        if (ensured.widgetsAdded > 0) {
-          bumpDashboardRefresh();
-        }
-      } catch (e) {
-        if (useAppStore.getState().currentDatabase !== catalog) return;
-        console.error('[useDashboardWorkflow] Failed to load home dashboard', e);
-        if (useAppStore.getState().currentDatabase === catalog) setHomeBoardError(String((e as Error).message));
-        try {
-          const board = await getOrCreateHomeDashboard();
-          if (useAppStore.getState().currentDatabase === catalog) setHomeDashboard(board);
-        } catch {
-          if (useAppStore.getState().currentDatabase === catalog) setHomeDashboard(null);
-        }
-      } finally {
-        if (useAppStore.getState().currentDatabase === catalog) setHomeBoardLoading(false);
-      }
-    })();
-
-    homeEnsureInflightRef.current = run.finally(() => {
-      homeEnsureInflightRef.current = null;
-    });
-    await homeEnsureInflightRef.current;
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- tables read from store; avoid re-seed loop
-  }, [bumpDashboardRefresh, setTables, setCurrentTable]);
 
   useEffect(() => {
     void refreshHomeDashboard();
     // External board edits: reload snapshot only — do NOT re-run ensure/seed
-    const onBoardUpdated = () => { void reloadHomeBoardOnly(); };
-    const onQueryUpdated = () => { void reloadHomeBoardOnly(); bumpDashboardRefresh(); };
+    const onBoardUpdated = () => { void refreshHomeDashboard(); };
+    const onQueryUpdated = () => { void refreshHomeDashboard(); bumpDashboardRefresh(); };
     window.addEventListener('duckdb-home-dashboard-updated', onBoardUpdated);
     window.addEventListener('duckdb-saved-queries-updated', onQueryUpdated);
     const onSchema = () => { void refreshHomeDashboard(); bumpDashboardRefresh(); };
@@ -671,7 +526,7 @@ export function useDashboardWorkflow(
       window.removeEventListener('duckdb-saved-queries-updated', onQueryUpdated);
       window.removeEventListener('duckdb-schema-changed', onSchema);
     };
-  }, [refreshHomeDashboard, reloadHomeBoardOnly, bumpDashboardRefresh, currentCatalog, tables.join('|')]);
+  }, [refreshHomeDashboard, bumpDashboardRefresh, currentCatalog, tables.join('|')]);
 
   const tableUsageFrequency: Array<{ name: string; count: number }> = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -797,6 +652,7 @@ export function useDashboardWorkflow(
       }));
 
     return {
+      ...catalogInfo, historyError,
       databaseName,
       databaseCount,
       schemaName,
@@ -832,7 +688,7 @@ export function useDashboardWorkflow(
       },
       topTablesByRows,
     };
-  }, [tableDetails, runtimeInfo, allHistoryItems, databaseCount, databaseName, schemaName, rawPragmaMemory, rawPragmaMemoryLimit, qualityStats, tables.length]);
+  }, [catalogInfo, historyError, tableDetails, runtimeInfo, allHistoryItems, databaseCount, databaseName, schemaName, rawPragmaMemory, rawPragmaMemoryLimit, qualityStats, tables.length]);
 
   // Real growth data based on metric selection and limit
   const growthTrendData: GrowthTrendItem[] = useMemo(() => {
@@ -1006,20 +862,12 @@ export function useDashboardWorkflow(
   };
 
   const handleSelectQuery = (sql: string, executeDirectly: boolean = false) => {
-    setPendingSql(sql);
     if (overrides?.onSelectQuery) {
       overrides.onSelectQuery(sql, executeDirectly);
       return;
     }
+    setPendingSql(sql, executeDirectly);
     onNavigate(Tab.SQL);
-    if (executeDirectly) {
-      setTimeout(() => {
-        window.dispatchEvent(new CustomEvent('duckdb_execute_sql', { detail: { sql } }));
-      }, 60);
-      toastService.success('已在 SQL 工作台中直接执行查询');
-    } else {
-      toastService.info('已将查询载入 SQL 工作台');
-    }
   };
 
   const handleSelectTable = (tableName: string, filter?: string) => {
@@ -1093,11 +941,16 @@ export function useDashboardWorkflow(
 
   const handleSwitchAnalysisContext = async (target: {
     id: string;
+    schema?: string;
     kind: 'schema' | 'database' | 'project';
   }) => {
     setIsRefreshing(true);
     try {
       // Clear prior domain state before switch — forbid leaking previous DB data
+      metadataGeneration.current++;
+      boardReloadGeneration.current++;
+      setCatalogInfo({});
+      setAnalysisContexts([]);
       setHomeDashboard(null);
       setTableDetails([]);
       setViewNames([]);
@@ -1106,7 +959,17 @@ export function useDashboardWorkflow(
       setTables([]);
       setCurrentTable(null);
 
-      const next = await duckDBService.switchAnalysisContext(target);
+      let next = await duckDBService.switchAnalysisContext(target);
+      if (target.kind === 'database' && target.schema && target.schema !== next.schema) {
+        try {
+          const actual = await duckDBService.getCurrentCatalogAndSchema();
+          if (actual.catalog !== target.id) return;
+          next = await duckDBService.switchAnalysisContext({kind:'schema',id:target.schema});
+        } catch {
+          toastService.warning(`已打开数据库，无法恢复 Schema「${target.schema}」，请核对当前范围`);
+        }
+      }
+      if (target.kind === 'database' && next.catalog !== target.id) return;
       setDatabaseName(next.catalog || 'main');
       setSchemaName(next.schema || 'main');
       useAppStore.getState().setCurrentDatabase(next.catalog || 'memory');
@@ -1115,7 +978,6 @@ export function useDashboardWorkflow(
       setTables(updated);
       if (updated[0]) setSelectedTable(updated[0]);
       await refreshTableDetails();
-      refreshRecentQueries();
       await refreshHomeDashboard();
       bumpDashboardRefresh();
       setLastRefreshedTime(new Date().toLocaleTimeString());
@@ -1123,6 +985,7 @@ export function useDashboardWorkflow(
         `已切换到 ${target.kind === 'database' || target.kind === 'project' ? '数据库' : 'Schema'}「${target.id}」`,
       );
     } catch (err: any) {
+      await Promise.all([refreshTableDetails(), refreshHomeDashboard()]);
       toastService.error(`切换失败: ${err?.message || '未知错误'}`);
     } finally {
       setIsRefreshing(false);
@@ -1139,8 +1002,9 @@ export function useDashboardWorkflow(
       await refreshHomeDashboard();
       bumpDashboardRefresh();
       setLastRefreshedTime(new Date().toLocaleTimeString());
-      toastService.success('仪表盘数据已刷新');
+
     } catch (err: any) {
+      setTableDetailsError(String(err?.message || '读取失败'));
       toastService.error(`刷新失败: ${err?.message || '未知错误'}`);
     } finally {
       setIsRefreshing(false);
