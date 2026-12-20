@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import 'fake-indexeddb/auto';
 import {
+  addLocalArticle,
   getAllKnowledgeAssets,
   getKnowledgeAssetById,
   saveKnowledgeAsset,
@@ -25,6 +26,14 @@ describe('knowledgeAssetStorage', () => {
     const lesson1 = assets.find((a) => a.id === 'duckdb-sql-lesson-1');
     expect(lesson1).toBeDefined();
     expect(lesson1?.type).toBe('note');
+  });
+
+  it('reopens a lesson without overwriting a local edit', async () => {
+    const article = { id:'note-web-example', type:'note', title:'保留修改', topic:'memo',
+      summary:'', content:'示例', tags:[], createdAt:'2026-01-01', updatedAt:'2026-01-01' } as const;
+    await addLocalArticle({...article, tags:[]});
+    await addLocalArticle({...article, tags:[], title:'原文'});
+    expect(await getKnowledgeAssetById(article.id)).toMatchObject({title:'保留修改'});
   });
 
   it('saves a new asset and retrieves it by id', async () => {

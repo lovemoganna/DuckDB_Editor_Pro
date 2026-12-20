@@ -7,6 +7,7 @@ import {
   NoteAsset 
 } from './types';
 import { 
+  addLocalArticle,
   getAllKnowledgeAssets, 
   saveKnowledgeAsset, 
   deleteKnowledgeAsset, 
@@ -22,6 +23,7 @@ import {
   getStoredDirectoryHandle, 
   pickLocalSnippetsDirectory 
 } from './services/snippetFsService';
+import { ArticleImporter } from './components/ArticleImporter';
 import { readNote } from './services/noteImport';
 import { LeftCategoryNav } from './components/LeftCategoryNav';
 import { RightDetailWorkbench } from './components/RightDetailWorkbench';
@@ -88,6 +90,16 @@ export const KnowledgeHubApp: React.FC<KnowledgeHubAppProps> = ({
     if (isNarrow) setIsMobileNavOpen(open => !open);
     else handleToggleSidebar();
   }, [isNarrow, handleToggleSidebar]);
+
+  const [articlePath,setArticlePath] = useState<string|null>(()=>new URLSearchParams(window.location.search).get('tutorial'));
+  function closeArticle() {
+    setArticlePath(null);
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('tutorial')) {
+      url.searchParams.delete('tutorial');
+      window.history.replaceState(window.history.state,'',url);
+    }
+  }
 
   // Modal 状态
   const [isEditorOpen, setIsEditorOpen] = useState(false);
@@ -462,6 +474,7 @@ export const KnowledgeHubApp: React.FC<KnowledgeHubAppProps> = ({
         selectedTag={selectedTag}
         onSelectTag={(tag) => setSelectedTag(tag)}
         onExport={handleExport}
+        onArticles={()=>setArticlePath('')}
         onImport={handleImport}
         onImportDocs={handleImportDocsDirectory}
         onResetSeeds={handleResetSeeds}
@@ -494,6 +507,28 @@ export const KnowledgeHubApp: React.FC<KnowledgeHubAppProps> = ({
         }}
       />
 
+      {articlePath !== null && <ArticleImporter initial={articlePath} onClose={closeArticle}
+        onLoad={async (note,signal)=>{
+          const key = note.references?.[0] || note.content;
+          const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
+          const id = 'note-web-' + Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
+          const now = new Date().toISOString();
+          signal.throwIfAborted();
+          await addLocalArticle({...note,id,type:'note',createdAt:now,updatedAt:now,isFavorite:false});
+          signal.throwIfAborted();
+          const data = await getAllKnowledgeAssets();
+          signal.throwIfAborted();
+          const saved = data.find(asset=>asset.id===id);
+          if (!saved || saved.type !== 'note') throw new Error('无法打开本地知识资产。');
+          setAssets(data);
+          setSelectedCategory('note');
+          setSelectedTag(null);
+          setSearchQuery('');
+          setSelectedAssetId(id);
+          setIsMobileNavOpen(false);
+          closeArticle();
+          toastService.success(saved.createdAt === now ? '已载入「'+saved.title+'」' : '已打开本地版本，保留原有修改');
+        }}/>}
       {/* 新增/编辑 Modal */}
       <AssetEditorModal
         isOpen={isEditorOpen}

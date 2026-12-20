@@ -406,6 +406,7 @@ const AppContent: React.FC = () => {
 
   // ── 知识学习 × 本体建模 双向跳转导航监听 ──
   useEffect(() => {
+    if (new URLSearchParams(window.location.search).has('tutorial')) setActiveTab(Tab.LIBRARY);
     const handleJumpToOntology = () => {
       setActiveTab(Tab.ONTOLOGY);
     };

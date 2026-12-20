@@ -201,6 +201,20 @@ export const getAllKnowledgeAssets = async (): Promise<KnowledgeAsset[]> => {
   }
 };
 
+// Opening a tutorial must never overwrite edits or write into a bound directory.
+export async function addLocalArticle(asset: KnowledgeAsset) {
+  const db = await openDB();
+  await new Promise<void>((resolve,reject)=>{
+    const tx = db.transaction(STORE_NAME,'readwrite');
+    const req = tx.objectStore(STORE_NAME).add(asset);
+    req.onerror = event => {
+      if (req.error?.name === 'ConstraintError') event.preventDefault();
+    };
+    tx.oncomplete = ()=>resolve();
+    tx.onabort = ()=>reject(tx.error);
+  });
+}
+
 /**
  * 根据 ID 查询单项资产
  */

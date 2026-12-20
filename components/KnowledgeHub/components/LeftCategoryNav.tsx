@@ -33,6 +33,7 @@ export interface LeftCategoryNavProps {
   selectedTag?: string | null;
   onSelectTag?: (tag: string | null) => void;
   onExport: () => void;
+  onArticles?: () => void;
   onImport: () => void;
   onImportDocs?: () => void;
   onResetSeeds?: () => void;
@@ -104,6 +105,7 @@ const LeftCategoryNavInner: React.FC<LeftCategoryNavProps> = ({
   selectedCategory,
   onSelectCategory,
   onExport,
+  onArticles,
   onImport,
   onImportDocs,
   onResetSeeds,
@@ -343,6 +345,10 @@ const LeftCategoryNavInner: React.FC<LeftCategoryNavProps> = ({
 
       {/* 底部工具条与文档同步入口 */}
       <div className="p-2.5 border-t border-monokai-border bg-monokai-bg space-y-1 text-xs">
+        {onArticles && <button type="button" onClick={onArticles}
+          className="w-full rounded-md py-2 border border-monokai-border text-monokai-cyan hover:bg-monokai-hover">
+          SQL 教程 / 微信文章
+        </button>}
         {onImportDocs && (
           <button
             type="button"

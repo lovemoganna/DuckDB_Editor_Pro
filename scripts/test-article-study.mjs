@@ -1,0 +1,51 @@
+import {chromium} from 'playwright';
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+const base=process.argv[2]||'http://127.0.0.1:5276/DuckDB_Editor_Pro/';
+const path='pages/collected/programming/duckdb-basic-aggregation/dc3338ce-b3e9-5849-aaa0-e78854ca11e1.html';
+const root='https://lovemoganna.github.io/org-notes/';
+const b=await chromium.launch({channel:'chrome',...(process.env.HTTPS_PROXY?{proxy:{server:process.env.HTTPS_PROXY,bypass:'127.0.0.1'}}:{})});
+const p=await b.newPage({viewport:{width:1440,height:900}});
+p.setDefaultTimeout(35000);
+p.on('pageerror',e=>console.log(e.message.slice(0,120)));
+p.on('requestfailed',r=>console.log('fail',r.url().slice(0,90)));
+const dir='output/playwright/articles/';
+fs.mkdirSync(dir,{recursive:true});
+const shot=n=>p.screenshot({path:dir+n+'.png',timeout:10000});
+try{
+ if(process.env.ARTICLE_HTML){
+  await p.route(root+'sql-tutorials.json',r=>r.fulfill({json:[{path,title:'分组与聚合',count:8}],headers:{'access-control-allow-origin':'*'}}));
+  await p.route(root+path,r=>r.fulfill({body:fs.readFileSync(process.env.ARTICLE_HTML),contentType:'text/html',headers:{'access-control-allow-origin':'*'}}));
+ }
+ await p.goto(base+'?tutorial='+encodeURIComponent(path),{waitUntil:'commit'});
+ const buttons=p.locator('#note-reading-container').getByText('执行 SQL',{exact:true});
+ await p.getByRole('heading',{name:/Basic Aggregation/}).first().waitFor({timeout:90000});
+ await buttons.first().waitFor({timeout:90000});
+ console.log('SQL count',await buttons.count());
+ assert.equal(await buttons.count(),8);
+ await shot('study');
+ await buttons.first().click();
+ await p.getByText('执行完成',{exact:true}).first().waitFor();
+ await p.getByText('Sales',{exact:true}).first().waitFor();
+ await p.getByText('Tech',{exact:true}).first().waitFor();
+ console.log('GROUP BY passed');
+ await shot('result');
+ const click=name=>p.getByRole('button',{name,exact:true}).first().click();
+ await click('SQL 教程 / 微信文章');
+ await p.getByRole('button',{name:/分组与聚合.*8 段 SQL/}).first().waitFor();
+ await shot('catalog');
+ await click('微信文章');
+ await p.getByLabel('微信文章链接').fill('https://mp.weixin.qq.com/s/7xPIEM2_yEgfVsr6_oWmSg?utm_source=chatgpt.com');
+ await p.route('https://mp.weixin.qq.com/**',route=>route.abort());
+ await click('解析链接');
+ await p.getByText(/微信限制了直接读取/).waitFor();
+ await p.getByLabel('微信网页文件').setInputFiles({name:'sample.html',mimeType:'text/html',buffer:Buffer.from('<h1 id="activity-name">微信测试</h1><div id="js_content"><p>常量查询</p><pre data-lang="sql"><code class="code-snippet__fix">SELECT 42 AS answer;</code></pre></div>')});
+ await p.getByLabel('文章标题',{exact:true}).waitFor();
+ await shot('wechat');
+ await click('载入知识资产');
+ await p.getByText('微信测试',{exact:true}).first().waitFor();
+ await buttons.first().click();
+ await p.getByText('执行完成',{exact:true}).first().waitFor();
+ await p.getByText('42',{exact:true}).last().waitFor();
+ console.log('WeChat fixture passed');
+} catch(e){console.log((await p.locator('body').innerText()).slice(0,400));await shot('error');throw e} finally{await b.close()}
