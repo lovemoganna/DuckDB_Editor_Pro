@@ -360,10 +360,10 @@ const LeftCategoryNavInner: React.FC<LeftCategoryNavProps> = ({
             type="button"
             onClick={onImport}
             className="flex items-center justify-center gap-1 py-1 px-1.5 rounded bg-monokai-surface hover:bg-monokai-hover text-monokai-comment hover:text-monokai-fg-muted border border-monokai-border text-[10.5px] transition-colors cursor-pointer"
-            title="导入本地 Markdown / JSON 知识资产"
+            title="导入本地 Org / Markdown / JSON 知识资产"
           >
             <Upload className="w-3 h-3 text-sky-400" />
-            <span>导入 .md</span>
+            <span>导入 .md / .org</span>
           </button>
 
           <button

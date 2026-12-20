@@ -22,6 +22,7 @@ import {
   getStoredDirectoryHandle, 
   pickLocalSnippetsDirectory 
 } from './services/snippetFsService';
+import { readNote } from './services/noteImport';
 import { LeftCategoryNav } from './components/LeftCategoryNav';
 import { RightDetailWorkbench } from './components/RightDetailWorkbench';
 import { AssetEditorModal } from './components/AssetEditorModal';
@@ -263,10 +264,17 @@ export const KnowledgeHubApp: React.FC<KnowledgeHubAppProps> = ({
     try {
       await saveKnowledgeAsset(asset);
       await loadAssets();
+      if (!assetToEdit && asset.type === 'note') {
+        setSelectedCategory('note');
+        setSelectedTag(null);
+        setSearchQuery('');
+      }
       setSelectedAssetId(asset.id);
       toastService.success(`知识资产「${asset.type === 'metric' ? asset.name : asset.title}」已保存`);
+      return true;
     } catch (err: any) {
       toastService.error(`保存资产失败: ${err?.message}`);
+      return false;
     }
   };
 
@@ -331,54 +339,67 @@ export const KnowledgeHubApp: React.FC<KnowledgeHubAppProps> = ({
     }
   };
 
-  // 导入资产 (支持 .json, .md, .markdown 批量多选导入)
+  // 导入资产 (支持 .json, .md, .markdown, .org 批量多选导入)
   const handleImport = () => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.json,.md,.markdown,text/markdown,application/json';
+    input.accept = '.json,.md,.markdown,.org,text/markdown,text/org,application/json';
     input.multiple = true;
     input.onchange = async (e: any) => {
       const files: File[] = Array.from(e.target?.files || []);
       if (files.length === 0) return;
 
-      try {
-        let addedCount = 0;
-        let updatedCount = 0;
-
-        const jsonFiles = files.filter((f) => f.name.toLowerCase().endsWith('.json'));
-        const mdFiles = files.filter(
-          (f) => f.name.toLowerCase().endsWith('.md') || f.name.toLowerCase().endsWith('.markdown')
-        );
-
-        // 处理 JSON 资产包
-  for (const jf of jsonFiles) {
-          const text = await jf.text();
-          const res = await importKnowledgeAssetsFromJson(text);
-          addedCount += res.added;
-          updatedCount += res.updated;
+      let added = 0;
+      let updated = 0;
+      let importedNote: string | undefined;
+      const failed: string[] = [];
+      const markdown: {filename:string; content:string}[] = [];
+      const signal = new AbortController().signal;
+      for (const file of files) {
+        try {
+          if (/\.org$/i.test(file.name)) {
+            const note = await readNote(file, [], signal);
+            const now = new Date().toISOString();
+            const id = 'note-' + crypto.randomUUID();
+            await saveKnowledgeAsset({...note, id, type:'note', createdAt:now, updatedAt:now, isFavorite:false});
+            importedNote = id;
+            added++;
+            continue;
+          }
+          if (!/\.(md|markdown|json)$/i.test(file.name)) throw new Error('文件类型不支持');
+          const content = await file.text();
+          if (!/\.json$/i.test(file.name)) {
+            if (!content.trim()) throw new Error('文件为空');
+            markdown.push({filename:file.name,content});
+            continue;
+          }
+          const result = await importKnowledgeAssetsFromJson(content);
+          if (!result.added && !result.updated) throw new Error('没有可导入的资产');
+          added += result.added;
+          updated += result.updated;
+        } catch (error) {
+          failed.push(file.name + ' · ' + (error as Error).message);
         }
-
-        // 处理 Markdown 文档/片段
-        if (mdFiles.length > 0) {
-          const mdContents = await Promise.all(
-            mdFiles.map(async (f) => ({
-              filename: f.name,
-              content: await f.text(),
-            }))
-          );
-          const res = await importKnowledgeAssetsFromMarkdownFiles(mdContents);
-          addedCount += res.added;
-          updatedCount += res.updated;
-        }
-
-        await loadAssets();
-        toastService.success(
-          `导入成功：共处理 ${files.length} 个文件（新增 ${addedCount} 项，更新 ${updatedCount} 项）`
-        );
-      } catch (err: any) {
-        console.error('[KnowledgeHub] Import error:', err);
-        toastService.error(`导入失败: ${err?.message || '文件格式不符'}`);
       }
+      if (markdown.length) {
+        try {
+          const result = await importKnowledgeAssetsFromMarkdownFiles(markdown);
+          added += result.added;
+          updated += result.updated;
+        } catch (error) {
+          failed.push(...markdown.map(file => file.filename + ' · ' + (error as Error).message));
+        }
+      }
+      if (added || updated) {
+        await loadAssets();
+        setSelectedCategory('all');
+        setSelectedTag(null);
+        setSearchQuery('');
+        if (importedNote) setSelectedAssetId(importedNote);
+      }
+      const summary = '新增 ' + added + ' 项，更新 ' + updated + ' 项';
+      if (failed.length) toastService.error(summary + '，失败 ' + failed.length + ' 个文件。' + failed[0]);
+      else toastService.success('导入成功，' + summary);
     };
     input.click();
   };

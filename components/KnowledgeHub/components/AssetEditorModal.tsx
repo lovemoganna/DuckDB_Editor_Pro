@@ -9,6 +9,8 @@ import {
 } from 'lucide-react';
 import { format } from 'sql-formatter';
 import { KnowledgeAsset, AssetType, CodeAsset, MetricAsset, NoteAsset, CodeCategory, NoteTopic } from '../types';
+import { NoteImporter } from './NoteImporter';
+import { MarkdownPreview } from '../../MarkdownPreview';
 import { ModalShell } from '../../ui/Workbench';
 
 interface OntologyDraft {
@@ -39,7 +41,7 @@ interface AssetEditorModalProps {
   onClose: () => void;
   assetToEdit?: KnowledgeAsset | null;
   defaultType?: AssetType;
-  onSave: (asset: KnowledgeAsset) => void;
+  onSave: (asset: KnowledgeAsset) => void | Promise<boolean>;
 }
 
 export const AssetEditorModal: React.FC<AssetEditorModalProps> = ({
@@ -49,6 +51,7 @@ export const AssetEditorModal: React.FC<AssetEditorModalProps> = ({
   defaultType = 'code',
   onSave,
 }) => {
+  const formId = React.useId();
   const [assetType, setAssetType] = useState<AssetType>(defaultType);
 
   // 
@@ -71,6 +74,8 @@ export const AssetEditorModal: React.FC<AssetEditorModalProps> = ({
   const [metricOwner, setMetricOwner] = useState('');
 
   // 
+  const [preview, setPreview] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [noteTitle, setNoteTitle] = useState('');
   const [noteTopic, setNoteTopic] = useState<NoteTopic>('pitfall');
   const [noteSummary, setNoteSummary] = useState('');
@@ -78,6 +83,7 @@ export const AssetEditorModal: React.FC<AssetEditorModalProps> = ({
   const [noteRefsStr, setNoteRefsStr] = useState('');
 
   useEffect(() => {
+    setPreview(false);
     if (assetToEdit) {
       setAssetType(assetToEdit.type);
       setId(assetToEdit.id);
@@ -135,8 +141,10 @@ export const AssetEditorModal: React.FC<AssetEditorModalProps> = ({
       .filter(Boolean);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
+    let result: void | Promise<boolean>;
     const tags = parseArray(tagsStr);
     const now = new Date().toISOString();
 
@@ -154,7 +162,7 @@ export const AssetEditorModal: React.FC<AssetEditorModalProps> = ({
         createdAt: assetToEdit?.createdAt || now,
         updatedAt: now,
       };
-      onSave(asset);
+      result = onSave(asset);
     } else if (assetType === 'metric') {
       if (!metricName.trim() || !metricFormula.trim()) return;
       const asset: MetricAsset = {
@@ -172,7 +180,7 @@ export const AssetEditorModal: React.FC<AssetEditorModalProps> = ({
         createdAt: assetToEdit?.createdAt || now,
         updatedAt: now,
       };
-      onSave(asset);
+      result = onSave(asset);
     } else if (assetType === 'note') {
       if (!noteTitle.trim() || !noteContent.trim()) return;
       const asset: NoteAsset = {
@@ -188,10 +196,15 @@ export const AssetEditorModal: React.FC<AssetEditorModalProps> = ({
         createdAt: assetToEdit?.createdAt || now,
         updatedAt: now,
       };
-      onSave(asset);
-    }
+      result = onSave(asset);
+    } else return;
 
-    onClose();
+    setSaving(true);
+    try {
+      if (await result !== false) onClose();
+    } finally {
+      setSaving(false);
+    }
   };
 
   const TypeIcon = assetType === 'metric' ? Target : assetType === 'note' ? BookMarked : Code2;
@@ -201,12 +214,30 @@ export const AssetEditorModal: React.FC<AssetEditorModalProps> = ({
       open={isOpen}
       onClose={onClose}
       title={assetToEdit ? '编辑知识资产' : '创建新知识资产'}
-      description="沉淀到本地统一知识资产库 (IndexedDB)，随时复用"
+      description="保存到本地知识库，随时复用"
       size="lg"
       icon={TypeIcon}
+      footer={<>
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-1.5 rounded-lg text-xs text-monokai-comment hover:text-monokai-fg-muted hover:bg-monokai-elevated transition-colors"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              form={formId}
+              disabled={saving || (assetType === 'note' && (!noteTitle.trim() || !noteContent.trim()))}
+              className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-monokai-accent hover:bg-monokai-accent-hover text-monokai-bg transition-colors flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>保存知识资产</span>
+            </button>
+      </>}
       iconColor="text-monokai-accent"
     >
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form id={formId} onSubmit={handleSubmit} className="space-y-4">
           {/* 资产类型选择 (仅新建时展示) */}
           {!assetToEdit && (
             <div className="flex items-center gap-2 p-1 bg-monokai-bg rounded-xl border border-monokai-border">
@@ -248,6 +279,20 @@ export const AssetEditorModal: React.FC<AssetEditorModalProps> = ({
               </button>
             </div>
           )}
+
+          {!assetToEdit && <NoteImporter
+            hasDraft={Boolean(noteTitle || noteSummary || noteContent || noteRefsStr || tagsStr)}
+            onImport={note => {
+              setAssetType('note');
+              setNoteTitle(note.title);
+              setNoteSummary(note.summary);
+              setNoteContent(note.content);
+              setNoteRefsStr((note.references || []).join(', '));
+              setNoteTopic(note.topic);
+              setTagsStr(note.tags.join(', '));
+              setPreview(false);
+            }}
+          />}
 
           {/* 1. 代码 / SQL 资产 */}
           {assetType === 'code' && (
@@ -451,6 +496,7 @@ export const AssetEditorModal: React.FC<AssetEditorModalProps> = ({
                   <input
                     type="text"
                     required
+                    aria-label="笔记标题"
                     value={noteTitle}
                     onChange={(e) => setNoteTitle(e.target.value)}
                     placeholder="例如：DuckDB WASM 时区解析陷阱与规避方案"
@@ -487,14 +533,21 @@ export const AssetEditorModal: React.FC<AssetEditorModalProps> = ({
                 <label className="block text-xs text-monokai-fg-muted font-medium mb-1">
                   正文内容 (Markdown 格式) <span className="text-red-400">*</span>
                 </label>
-                <textarea
+                <button type="button" className="mb-2 text-xs text-monokai-cyan disabled:opacity-50"
+                  disabled={!noteContent.trim()} onClick={() => setPreview(!preview)}>
+                  {preview ? '编辑正文' : '预览 Markdown'}
+                </button>
+                {preview ? <div className="max-h-72 overflow-auto rounded-lg border border-monokai-border p-3">
+                  <MarkdownPreview content={noteContent}/>
+                </div> : <textarea
                   required
+                  aria-label="笔记正文"
                   rows={8}
                   value={noteContent}
                   onChange={(e) => setNoteContent(e.target.value)}
-                  placeholder="## 问题背景\n\n## 解决步骤\n\n```sql\nSELECT ...\n```"
+                  placeholder="在此编写 Markdown，或从上方导入笔记…"
                   className="w-full bg-monokai-bg border border-monokai-border rounded-lg p-3 text-xs text-monokai-fg-muted font-mono focus:outline-none focus:border-monokai-accent resize-none"
-                />
+                />}
               </div>
 
               <div>
@@ -538,23 +591,6 @@ export const AssetEditorModal: React.FC<AssetEditorModalProps> = ({
             }}
           />
 
-          {/* 操作按钮 */}
-          <div className="pt-2 border-t border-monokai-border flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-1.5 rounded-lg text-xs text-monokai-comment hover:text-monokai-fg-muted hover:bg-monokai-elevated transition-colors"
-            >
-              取消
-            </button>
-            <button
-              type="submit"
-              className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-monokai-accent hover:bg-monokai-accent-hover text-monokai-bg transition-colors flex items-center gap-1.5 shadow-sm"
-            >
-              <Save className="w-3.5 h-3.5" />
-              <span>保存知识资产</span>
-            </button>
-          </div>
         </form>
     </ModalShell>
   );

@@ -178,7 +178,7 @@ function detectAssetType(meta: Record<string, any>, bodyPart: string): 'code' | 
 /**
  * 从 Markdown 正文中提取首个标题
  */
-function extractMarkdownTitle(rawContent: string, fallback: string): string {
+export function extractMarkdownTitle(rawContent: string, fallback: string): string {
   const h1Match = rawContent.match(/^#\s+(.+)$/m);
   if (h1Match) {
     return h1Match[1].replace(/[*_`]/g, '').trim();
@@ -314,7 +314,7 @@ export function parseMarkdownToAsset(rawContent: string, defaultId?: string): Kn
   // 1. 解析知识笔记 (NoteAsset)
   if (detectedType === 'note') {
     const title = meta.title || extractMarkdownTitle(bodyPart, id.replace(/^note-/, ''));
-    const topic: NoteTopic = (['pitfall', 'optimization', 'best_practice', 'faq'].includes(meta.topic)
+    const topic: NoteTopic = (['pitfall', 'optimization', 'best_practice', 'memo', 'faq'].includes(meta.topic)
       ? meta.topic
       : 'best_practice') as NoteTopic;
     const summary = meta.summary || extractMarkdownSummary(bodyPart);
@@ -453,7 +453,7 @@ function escapeYamlString(str: string): string {
   return str.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
 }
 
-function parseSimpleYaml(yamlText: string): Record<string, any> {
+export function parseSimpleYaml(yamlText: string): Record<string, any> {
   const result: Record<string, any> = {};
   if (!yamlText.trim()) return result;
 
@@ -484,7 +484,7 @@ function parseSimpleYaml(yamlText: string): Record<string, any> {
       inReferencesList = currentKey === 'references';
 
       if (inTagsList) {
-        result.tags = [];
+        result.tags = valStr.replace(/^\[|\]$/g, '').split(',').map(v => cleanYamlValue(v.trim())).filter(Boolean);
         continue;
       } else if (inParamsList) {
         result.params = [];
@@ -496,7 +496,7 @@ function parseSimpleYaml(yamlText: string): Record<string, any> {
         result.dimensions = [];
         continue;
       } else if (inReferencesList) {
-        result.references = [];
+        result.references = valStr.replace(/^\[|\]$/g, '').split(',').map(v => cleanYamlValue(v.trim())).filter(Boolean);
         continue;
       } else {
         result[currentKey] = cleanYamlValue(valStr);
