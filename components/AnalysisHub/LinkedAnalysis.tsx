@@ -6,7 +6,8 @@ import { metricAnalyzer } from '../../services/metricAnalyzer';
 import { dbService } from '../../services/dbService';
 import { mutateDomainSetting } from '../../services/domainSettingMutation';
 import { addObjectToDashboard } from '../../services/homeDashboardService';
-import { deleteAnalysisRecord } from '../../services/analysisObjects';
+import { isAutomaticAnalysis } from '../../services/analysisOrigin';
+import { deleteAnalysisRecord, type AnalysisRecord as SavedAnalysis } from '../../services/analysisObjects';
 import { duckDBService } from '../../services/duckdbService';
 import { activeAnalysisDatabase } from '../../services/metricAssetStorage';
 import { toastService } from '../../services/toastService';
@@ -15,7 +16,7 @@ import { AnalysisResultTable } from './analysisUi';
 import { AnalysisChartRenderer } from './AnalysisChartRenderer';
 import { ActionButton } from '../ui/Workbench';
 
-type SavedAnalysis = AnalysisWorkspaceContext & { id: string; savedAt: number; note: string };
+
 export function LinkedAnalysis({ onInsertSql }: { onInsertSql?: (sql: string, execute?: boolean) => void }) {
   const context = useAnalysisWorkspace(s => s.context);
   const setContext = useAnalysisWorkspace(s => s.setContext);
@@ -71,11 +72,11 @@ export function LinkedAnalysis({ onInsertSql }: { onInsertSql?: (sql: string, ex
     if (!resolved || loading || error) return;
     try {
       const id = resolved.analysisId || `analysis:${crypto.randomUUID()}`;
-      const record: SavedAnalysis = { ...resolved, analysisId: id, id, savedAt: Date.now(), note };
+      const record: SavedAnalysis = { ...resolved, origin: 'user', analysisId: id, id, savedAt: Date.now(), note };
       const next = await mutateDomainSetting<SavedAnalysis[]>('linked-analyses',resolved.databaseName,current=>{
         const existing=current?.find(item=>item.id===id);
         if(resolved.analysisId && !existing)throw new Error('原分析已删除，请重新打开');
-        const nextRecord=existing?{...existing,note,savedAt:Math.max(Date.now(),existing.savedAt+1)}:record;
+        const nextRecord: SavedAnalysis=existing?{...existing,origin:'user',note,savedAt:Math.max(Date.now(),existing.savedAt+1)}:record;
         return [...(current || []).filter(item=>item.id!==id),nextRecord];
       });
       setContext({ ...resolved, analysisId: id });
@@ -130,10 +131,10 @@ export function LinkedAnalysis({ onInsertSql }: { onInsertSql?: (sql: string, ex
       <div className="flex flex-wrap gap-2"><ActionButton size="sm" variant="primary" onClick={() => void save()}>保存分析</ActionButton><ActionButton size="sm" variant="secondary" onClick={() => void visualize()}>生成关联可视化</ActionButton><ActionButton size="sm" variant="ghost" disabled={!onInsertSql} onClick={() => onInsertSql?.(resolved.sql || '', false)}>在 SQL 工作台查看</ActionButton></div>
     </>}
     <section className="border-t border-monokai-border pt-3 space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">已保存的分析 · {records.length} · {database}</h3><input aria-label="搜索已保存分析" placeholder="搜索标题或笔记" value={search} onChange={event => setSearch(event.target.value)} className="rounded-md border border-monokai-border bg-monokai-surface px-3 py-2" /></div>
+      <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">分析 · 已保存 {records.filter(record => !isAutomaticAnalysis(record)).length} · 自动发现 {records.filter(isAutomaticAnalysis).length} · {database}</h3><input aria-label="搜索分析" placeholder="搜索标题或笔记" value={search} onChange={event => setSearch(event.target.value)} className="rounded-md border border-monokai-border bg-monokai-surface px-3 py-2" /></div>
       <div className="divide-y divide-monokai-border rounded-md border border-monokai-border bg-monokai-surface">
         {visibleRecords.map(record => <div key={record.id} className="flex flex-wrap items-center justify-between gap-3 p-3">
-          <div className="min-w-0 flex-1"><button className="text-left text-monokai-cyan font-medium hover:underline" onClick={() => { setNote(record.note); openAnalysis({ ...record, analysisId: record.id }); }}>{record.title}</button><p className="mt-1 text-[11px] text-monokai-comment">{new Date(record.savedAt).toLocaleString()}</p>{record.note && <p className="mt-1 text-monokai-fg-muted line-clamp-2">{record.note}</p>}</div>
+          <div className="min-w-0 flex-1"><button className="text-left text-monokai-cyan font-medium hover:underline" onClick={() => { setNote(record.note); openAnalysis({ ...record, analysisId: record.id }); }}>{record.title}</button><p className="mt-1 text-[11px] text-monokai-comment">{isAutomaticAnalysis(record) ? '自动发现' : '已保存'} · {new Date(record.savedAt).toLocaleString()}</p>{record.note && <p className="mt-1 text-monokai-fg-muted line-clamp-2">{record.note}</p>}</div>
           <div className="flex gap-2"><ActionButton size="sm" variant="secondary" onClick={() => void addObjectToDashboard({kind:'analysis',id:record.id,name:record.title}).then(() => toastService.success('分析已加入当前首页视图')).catch(err => toastService.error(String(err.message)))}>加入首页</ActionButton><ActionButton size="sm" variant="ghost" aria-label={`删除分析 ${record.title}`} className="text-monokai-pink" onClick={() => void remove(record)}>删除</ActionButton></div>
         </div>)}
         {visibleRecords.length === 0 && <p className="p-6 text-center text-monokai-comment">{records.length ? '没有匹配的分析，请调整搜索条件。' : '尚未保存分析。从指标或图表进入后即可记录并保存。'}</p>}

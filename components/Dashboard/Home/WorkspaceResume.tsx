@@ -1,6 +1,7 @@
 import React, {useEffect,useRef,useState} from 'react';
 import {ArrowUpRight,Database,History,Layers3,RefreshCw,SquareTerminal} from 'lucide-react';
 import type {QueryHistoryItem,SavedQuery} from '../../../types';
+import {isAutomaticAnalysis} from '../../../services/analysisOrigin';
 import type {AnalysisRecord} from '../../../services/analysisObjects';
 import {dbService} from '../../../services/dbService';
 import {duckDBService} from '../../../services/duckdbService';
@@ -80,12 +81,17 @@ export function WorkspaceResume({overview,catalog,schema,history,revision,contex
   ].sort((a,b)=>b.at-a.at);
   const seen=new Set<string>();
   const queries=candidates.filter(q=>{const key=JSON.stringify([q.schema||'',q.sql]);if(seen.has(key))return false;seen.add(key);return true;}).slice(0,2);
-  const allAnalyses=(current?.analyses||[]).filter(a=>a.databaseName===catalog&&(a.schemaName||a.pivot?.source.schema)===schema).sort((a,b)=>b.savedAt-a.savedAt);
+  const allAnalyses=(current?.analyses||[]).filter(a=>!isAutomaticAnalysis(a)&&a.databaseName===catalog&&(a.schemaName||a.pivot?.source.schema)===schema).sort((a,b)=>b.savedAt-a.savedAt);
   const analyses=allAnalyses.slice(0,2);
   const databases=visits.filter(item=>item.catalog!==catalog).slice(0,2);
   const draftState=getDraftState(catalog);
   const workspace=draftState?.workspace||current?.workspace;
   const drafts=(workspace?.tabs||[]).filter(t=>t.sql?.trim()&&t.isDirty).sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0)||Number(b.id===workspace?.activeTabId)-Number(a.id===workspace?.activeTabId));
+  function resumeQuery(item: typeof queries[number]) {
+    const match = item.schema && drafts.find(tab => tab.schemaName === item.schema && tab.sql === item.sql);
+    if (match && onDraft) return onDraft(match.id, item.schema);
+    onQuery(item.sql, item.schema);
+  }
   const empty=!databases.length&&!queries.length&&!analyses.length&&!drafts.length;
   const pending=current?Object.entries(current.pending).filter(([,value])=>value).map(([key])=>sectionNames[key as SectionKey]):Object.values(sectionNames);
   const errors=Object.values(current?.errors||{});
@@ -112,7 +118,7 @@ export function WorkspaceResume({overview,catalog,schema,history,revision,contex
         const available=contexts.some(c=>c.kind==='database'&&c.id===item.catalog);
         return <button type="button" key={item.catalog} onClick={()=>available?onDatabase(item.catalog,item.schema):onManageDatabases()} aria-label={`${available?'打开数据库':'管理未连接数据库'} ${item.catalog}`}><span><strong>{item.catalog}{item.schema && ' / '+item.schema}</strong><small>{available?'最近访问':'当前未连接，前往数据库管理'} · {date(item.visitedAt)}</small></span><ArrowUpRight size={15} aria-hidden="true"/></button>;
       })}</div>}
-      {!!queries.length&&<div className="resume-group"><h3><SquareTerminal size={14} aria-hidden="true"/>最近查询{onAllQueries&&<button className="resume-all" type="button" onClick={onAllQueries} aria-label="查看全部查询">查看全部</button>}</h3>{queries.map(item=><div className="resume-query" key={item.id}><button type="button" onClick={()=>onQuery(item.sql,item.schema)} title="仅载入编辑器，不自动执行" aria-describedby={`resume-sql-${item.id}`} aria-label={`载入查询 ${item.name}`}><span><strong>{item.name}</strong><span id={`resume-sql-${item.id}`} className="resume-sql-summary" hidden={item.name===item.sql.trim()}>{item.sql.replace(/\s+/g,' ').trim().slice(0,110)}</span><small>{item.label} · {item.schema||'Schema 未记录，请核对'} · {date(item.at)}</small></span><ArrowUpRight size={15} aria-hidden="true"/></button><details><summary aria-label={`查看完整 SQL：${item.name}`}>SQL</summary><pre>{item.sql}</pre></details></div>)}</div>}
+      {!!queries.length&&<div className="resume-group"><h3><SquareTerminal size={14} aria-hidden="true"/>最近查询{onAllQueries&&<button className="resume-all" type="button" onClick={onAllQueries} aria-label="查看全部查询">查看全部</button>}</h3>{queries.map(item=><div className="resume-query" key={item.id}><button type="button" onClick={()=>resumeQuery(item)} title="仅载入编辑器，不自动执行" aria-describedby={`resume-sql-${item.id}`} aria-label={`载入查询 ${item.name}`}><span><strong>{item.name}</strong><span id={`resume-sql-${item.id}`} className="resume-sql-summary" hidden={item.name===item.sql.trim()}>{item.sql.replace(/\s+/g,' ').trim().slice(0,110)}</span><small>{item.label} · {item.schema||'Schema 未记录，请核对'} · {date(item.at)}</small></span><ArrowUpRight size={15} aria-hidden="true"/></button><details><summary aria-label={`查看完整 SQL：${item.name}`}>SQL</summary><pre>{item.sql}</pre></details></div>)}</div>}
       {!!analyses.length&&<div className="resume-group"><h3><Layers3 size={14} aria-hidden="true"/>最近保存的分析{onAllAnalyses&&<button className="resume-all" type="button" onClick={onAllAnalyses} aria-label="查看全部分析">查看全部</button>}</h3>{analyses.map(item=><button type="button" key={item.id} onClick={()=>onAnalysis(item)} aria-label={`打开分析 ${item.title}`}><span><strong>{item.title}</strong><small>{schema} · {date(item.savedAt)}</small></span><ArrowUpRight size={15} aria-hidden="true"/></button>)}</div>}
     </div>
     {!!errors.length&&<p role="status" className="resume-error">{errors.join('；')}<button type="button" onClick={()=>setRetry(n=>n+1)}><RefreshCw size={13} aria-hidden="true"/>重试</button></p>}

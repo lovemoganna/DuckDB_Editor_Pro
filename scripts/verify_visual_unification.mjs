@@ -85,7 +85,7 @@ async function main() {
       try {
         const res = await fetch(`http://127.0.0.1:${PORT}/json/list`);
         const pages = await res.json();
-        const appPage = pages.find(p => (p.title && p.title.includes('DuckDB Manager Pro')) || (p.url && p.url.includes('5173')));
+        const appPage = pages.find(p => (p.title && /DuckDB (Studio|Manager Pro)/.test(p.title)) || (p.url && p.url.includes('5173')));
         if (appPage && appPage.webSocketDebuggerUrl) {
           pageWsUrl = appPage.webSocketDebuggerUrl;
           console.log('Selected App Page:', appPage.title, appPage.url);

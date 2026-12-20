@@ -1,3 +1,4 @@
+import './ImportWizard.css';
 import { ActionButton } from './ui/Workbench';
 import { useOverlayFocus } from './ui/useOverlayFocus';
 import { allocateImportTableNames, allocateExcelTableNames, cleanIdentifier } from '../services/importTableNames';
@@ -1107,10 +1108,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
       {/* ── 顶部 Header ── */}
       <header className="min-h-11 border-b border-monokai-border px-5 py-2 flex flex-wrap gap-2 items-center justify-between bg-monokai-surface shrink-0">
         <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-          {/* DuckDB Logo */}
-          <div className="w-5 h-5 rounded-full border-2 border-monokai-yellow flex items-center justify-center p-0.5 bg-monokai-sidebar">
-            <div className="w-1.5 h-1.5 rounded-full bg-monokai-yellow" />
-          </div>
+          <span className="workspace-brand-mark" aria-hidden="true" />
           <span className="font-bold text-xs text-monokai-fg tracking-tight">DuckDB</span>
           <span className="text-monokai-comment font-light mx-1">|</span>
           <h1 className="text-xs font-medium text-monokai-fg whitespace-nowrap flex items-center gap-1.5">
@@ -1124,7 +1122,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
             onClick={() => setIsSidebarCollapsed(prev => !prev)}
             className="flex shrink-0 whitespace-nowrap items-center gap-1 px-2 py-0.5 ml-1.5 rounded text-2xs text-monokai-fg hover:text-monokai-yellow hover:bg-monokai-elevated transition-all cursor-pointer border border-monokai-border hover:border-monokai-yellow/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-monokai-yellow"
             title={isSidebarCollapsed ? '展开左侧配置面板 (Ctrl+B)' : '收起左侧配置面板 (Ctrl+B)'}
-            aria-label={isSidebarCollapsed ? '展开配置面板' : '收起配置面板'}
+            aria-expanded={!isSidebarCollapsed}
           >
             {isSidebarCollapsed ? (
               <>
@@ -1134,7 +1132,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
             ) : (
               <>
                 <PanelLeftClose className="w-3.5 h-3.5 text-monokai-comment" />
-                <span>收起侧栏</span>
+                <span className="hidden md:inline">收起侧栏</span><span className="md:hidden">查看预览</span>
               </>
             )}
           </button>
@@ -1187,7 +1185,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
       <div className="min-h-0 flex-1 flex flex-col md:flex-row overflow-y-auto md:overflow-hidden">
         {/* ── 左侧配置面板 (支持展开/收起) ── */}
         {isSidebarCollapsed ? (
-          <aside className="w-[42px] shrink-0 border-r border-monokai-border py-3 flex flex-col items-center justify-between bg-monokai-bg select-none transition-all duration-200 ease-in-out z-20">
+          <aside className="w-[42px] shrink-0 border-r border-monokai-border py-3 hidden md:flex flex-col items-center justify-between bg-monokai-bg select-none transition-all duration-200 ease-in-out z-20">
             <div className="flex flex-col items-center gap-3">
               <button
                 type="button"
@@ -2011,7 +2009,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
               ) : metadata ? (
                 <div className="flex items-center gap-1.5 text-xs text-monokai-fg">
                   <div className="w-1.5 h-1.5 rounded-full bg-monokai-accent" />
-                  <span>已自动识别文件结构，修改左侧配置可实时更新预览</span>
+                  <span>已自动识别文件结构，修改配置可实时更新预览</span>
                 </div>
               ) : (
                 <div className="flex items-center gap-1.5 text-xs text-monokai-comment">
@@ -2216,7 +2214,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
               </div>
 
               {/* 字段搜索与快捷操作组 */}
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {columns.length > 0 && (
                   <div className="relative flex items-center">
                     <Search className="w-3 h-3 text-monokai-comment absolute left-2 pointer-events-none" />
@@ -2271,7 +2269,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
             </div>
 
             {/* 映射表格 */}
-            <div className="border border-monokai-border rounded overflow-visible">
+            <div className="import-mapping border border-monokai-border rounded overflow-visible">
               {displayColumns.length === 0 ? (
                 <div className="py-8 text-center text-meta text-monokai-comment font-mono bg-monokai-bg">
                   等待选择或上传数据文件，嗅探后将在此展示列结构映射
@@ -2326,14 +2324,17 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
                             {col.sourceName}
                           </td>
                           <td className="px-2.5 py-1">
+                            <span className="mapping-label">目标列名</span>
                             <input
                               type="text"
+                              aria-label={`${col.sourceName} 的目标列名`}
                               value={col.targetName}
                               onChange={e => handleColumnTargetNameChange(originalIndex, e.target.value)}
                               className="bg-transparent border-b border-transparent hover:border-monokai-border focus:border-monokai-yellow focus:bg-monokai-surface text-monokai-fg px-1 py-0.5 rounded outline-none w-full text-meta font-mono transition-colors"
                             />
                           </td>
                           <td className="px-2.5 py-1">
+                            <span className="mapping-label">类型</span>
                             <div data-column-type-dropdown="true" className="relative inline-block">
                               <button
                                 type="button"
@@ -2372,6 +2373,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
                             </div>
                           </td>
                           <td className="px-2.5 py-1 text-center">
+                            <span className="mapping-label">可空</span>
                             <button
                               type="button"
                               role="checkbox"
@@ -2396,6 +2398,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
                             </button>
                           </td>
                           <td className="px-2.5 py-1 text-monokai-comment truncate max-w-[200px] text-2xs">
+                            <span className="mapping-label">示例值</span>
                             {col.sampleValue === '-' || col.sampleValue === '' || col.sampleValue === 'null' ? (
                               <span className="italic text-monokai-comment">NULL</span>
                             ) : (

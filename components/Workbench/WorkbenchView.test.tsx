@@ -59,6 +59,16 @@ describe('WorkbenchView BRD v1.0 & Ultimate Mockup Architecture', () => {
     onAddDataSource: vi.fn(),
   };
 
+  it('uses the initial empty tab for a first home query without adding a second tab', async () => {
+    useAppStore.getState().setPendingNewQuery(true);
+    render(<WorkbenchView {...defaultProps}/>);
+    const editor = await screen.findByRole('textbox', { name: 'SQL 查询编辑器' });
+    expect(editor).toHaveTextContent(/^$/);
+    expect(screen.getByRole('tab', { name: /query_1.sql/ })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('tab', { name: /查询 2/ })).toBeNull();
+    expect(useAppStore.getState().pendingNewQuery).toBe(false);
+  });
+
   it('consumes the home new-query intent once after workspace restoration', async () => {
     let restoreWorkspace!: (workspace: unknown) => void;
     vi.mocked(dbService.getDomainSetting).mockReturnValueOnce(new Promise(resolve => {

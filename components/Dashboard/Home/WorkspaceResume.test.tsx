@@ -100,3 +100,27 @@ it('limits drafts to three, expands the rest and renames without changing SQL',a
  fireEvent.click(screen.getByRole('button',{name:'重命名草稿 draft3'}));fireEvent.change(screen.getByRole('textbox',{name:'草稿名称'}),{target:{value:'Monthly review'}});fireEvent.click(screen.getByRole('button',{name:'保存名称'}));
  await screen.findByRole('button',{name:'继续编辑 Monthly review'});expect(api.save.mock.calls.at(-1)?.[1].tabs.find((t:any)=>t.id==='3').sql).toBe('SELECT 3');
 });
+
+it('counts explicit saves while excluding generated and legacy suggestions',async()=>{
+  const base={databaseName:'A',schemaName:'main',savedAt:1,note:'数据概况：3 条记录'};
+  api.getAnalyses.mockResolvedValue([
+    {...base,id:'analysis:discovered:A:main:x:count',title:'Legacy'},
+    {...base,id:'auto',origin:'automatic',title:'Suggested'},
+    {...base,id:'analysis:discovered:A:main:y:count',origin:'user',title:'Saved'},
+  ]);
+  render(<WorkspaceResume {...props}/>);
+  await screen.findByRole('button',{name:'打开分析 Saved'});
+  expect(screen.getAllByRole('button',{name:/打开分析/})).toHaveLength(1);
+});
+it('resumes an exact history match only within its recorded schema',async()=>{
+  const onDraft=vi.fn();
+  api.getWorkspace.mockResolvedValue({tabs:[{id:'one',title:'Edited name',schemaName:'main',sql:'SELECT 9',isDirty:true}]});
+  const query={id:'q',databaseName:'A',sql:'SELECT 9',timestamp:1,status:'success' as const};
+  const view=render(<WorkspaceResume {...props} onDraft={onDraft} history={[{...query,schemaName:'main'}]}/>);
+  await screen.findByRole('button',{name:'继续编辑 Edited name'});
+  fireEvent.click(screen.getByRole('button',{name:'载入查询 SELECT 9'}));
+  expect(onDraft).toHaveBeenCalledWith('one','main');
+  view.rerender(<WorkspaceResume {...props} onDraft={onDraft} history={[{...query,schemaName:'other'}]}/>);
+  fireEvent.click(screen.getByRole('button',{name:'载入查询 SELECT 9'}));
+  expect(props.onQuery).toHaveBeenCalledWith('SELECT 9','other');
+});

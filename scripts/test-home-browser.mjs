@@ -60,7 +60,51 @@ try {
     }
   };
   await welcome.waitFor();
+  assert.equal(await page.title(),'DuckDB Studio');
+  assert.equal(await page.locator('.studio-overview').count(),0);
+  await button('新建查询').click();
+  await editor.waitFor();
+  const tabList=page.getByRole('tablist',{name:'SQL 查询标签页'});
+  // The tab buttons are siblings referenced by aria-owns.
+  const queryTabs=await tabList.evaluate(el=>(el.getAttribute('aria-owns')||'').split(' ').filter(Boolean)
+    .map(id=>document.getElementById(id)?.getAttribute('aria-selected')));
+  assert.deepEqual(queryTabs,['true']);
+  await button('DuckDB Studio · 返回首页仪表盘').click();
+  await welcome.waitFor();
+  check('first new query uses one empty editor tab and brand returns home');
   await inspectWorkspace('fresh',[button('新建查询'),button('导入数据'),button('新建数据表')]);
+  await page.setViewportSize({width:390,height:844});
+  const more=button('更多工具');
+  await more.waitFor();
+  await page.setViewportSize({width:320,height:740});
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.ok(await page.locator('.workspace-topbar [role="tablist"]').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  assert.equal(await page.locator('.studio-actions button').evaluateAll(els=>new Set(els.map(el=>el.offsetTop)).size),1);
+  await page.setViewportSize({width:390,height:844});
+  await more.click();
+  await button('AI 模型设置').waitFor();
+  await page.keyboard.press('Escape');
+  assert.ok(await more.evaluate(el=>document.activeElement===el));
+  await more.click();
+  await button('切换为深色模式').click();
+  await more.click();
+  await button('切换为浅色模式').click();
+  await button('资源').click();
+  const searchField=page.getByRole('searchbox',{name:'查找数据库、Schema、表和视图'});
+  await searchField.waitFor();
+  const contrast=await searchField.evaluate(el=>{
+    const luminance=rgb=>rgb.match(/\d+/g).slice(0,3).map(n=>Number(n)/255)
+      .map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4)
+      .reduce((sum,x,i)=>sum+x*[.2126,.7152,.0722][i],.05);
+    const fg=luminance(getComputedStyle(el,'::placeholder').color);
+    const bg=luminance(getComputedStyle(el.closest('label')).backgroundColor);
+    return Math.max(fg,bg)/Math.min(fg,bg);
+  });
+  assert.ok(contrast>=4.5);
+  await page.keyboard.press('Escape');
+  await searchField.waitFor({state:'hidden'});
+  await page.setViewportSize({width:1440,height:900});
+  check('compact tools, keyboard focus and light search contrast '+contrast.toFixed(2));
   await button('导入数据').click();
   await page.getByRole('heading',{name:/数据导入/}).waitFor();
   await button('取消').click();
@@ -322,6 +366,8 @@ try {
   await resource('scoped_asset').waitFor();
   assert.deepEqual(await currentScope(),{catalog:'resume_catalog',schema:'project_data'});
   check('recent database restores the last schema and its resources');
+  await verifyImportResume(browser, base, output);
+  check('CSV preview, inferred values, automatic analysis scope and history reuse');
   await writeFile(path.join(output,'results.json'),JSON.stringify({passed:true,checks,errors},null,2));
 } catch(error) {
   await page?.screenshot({path:path.join(output,'failure.png')}).catch(()=>{});
@@ -329,3 +375,59 @@ try {
   await writeFile(path.join(output,'results.json'),JSON.stringify({passed:false,checks,errors,error:String(error.stack||error)},null,2));
   console.error(error);process.exitCode=1;
 } finally {await context?.tracing.stop({path:path.join(output,'trace.zip')}).catch(()=>{});await browser?.close();server?.kill();}
+
+async function verifyImportResume(browser, url, output) {
+  const flow = await browser.newPage({viewport:{width:1440,height:900}});
+  const click = name => flow.getByRole('button',{name,exact:true}).click();
+  const capture = name => flow.screenshot({path:path.join(output,'csv-'+name+'.png')});
+  const home = () => click('DuckDB Studio · 返回首页仪表盘');
+  try {
+    await flow.goto(url,{waitUntil:'commit'});
+    await flow.getByRole('heading',{name:'从数据开始'}).waitFor({timeout:120000});
+    await click('导入数据');
+    await flow.getByLabel('选择本地文件').setInputFiles({
+      name:'stations.csv',mimeType:'text/csv',
+      buffer:Buffer.from('station_id,site,temperature_c\n001,北站,18.5\n002,南站,21\n003,西站,\n'),
+    });
+    const field=flow.getByRole('textbox',{name:'station_id 的目标列名'});
+    await field.waitFor();
+    await capture('desktop');
+    await flow.setViewportSize({width:390,height:844});
+    await click('查看预览');
+    await field.focus();
+    for(const width of [390,320,768,1024]){
+      await flow.setViewportSize({width,height:844});
+      await flow.evaluate(()=>document.fonts.ready);
+      const box=await field.boundingBox();
+      assert.ok(box && box.width>=130 && box.x+box.width<=width,JSON.stringify(box));
+      await capture(String(width));
+    }
+    await flow.setViewportSize({width:1440,height:900});
+    await click('开始导入 Import');
+    await flow.getByRole('dialog',{name:'数据导入'}).waitFor({state:'hidden'});
+    await flow.getByRole('cell',{name:'001',exact:true}).waitFor();
+    await flow.getByRole('cell',{name:'北站',exact:true}).waitFor();
+    await flow.getByRole('cell',{name:'NULL',exact:true}).waitFor();
+    await home();
+    await flow.getByRole('button',{name:'已保存分析 0 当前 Schema'}).waitFor();
+    await capture('resources');
+    await click('更多操作 stations_imported');
+    await click('查前 100 行 stations_imported');
+    await flow.getByText('001',{exact:true}).first().waitFor();
+    await home();
+    for(let i=0;i<2;i++){
+      await click('载入查询 查询结果');
+      await flow.getByRole('textbox',{name:'SQL 查询编辑器'}).waitFor();
+      await flow.waitForFunction(()=>document.querySelector('.cm-content')?.textContent==='SELECT * FROM "stations_imported" LIMIT 100;');
+      await home();
+      await flow.getByRole('button',{name:'执行记录 1 当前库'}).waitFor();
+      await flow.getByRole('button',{name:'未完成草稿 1 当前库'}).waitFor();
+      await flow.getByRole('button',{name:'已保存分析 0 当前 Schema'}).waitFor();
+    }
+    await capture('resumed');
+  } catch(error) {
+    await capture('failure');
+    await writeFile(path.join(output,'csv-failure.txt'),await flow.locator('body').ariaSnapshot());
+    throw error;
+  } finally { await flow.close(); }
+}

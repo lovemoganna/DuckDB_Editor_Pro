@@ -50,12 +50,12 @@ export function WorkspaceWelcome({ showWelcome, metrics, tables, summary, onImpo
       <h2>从数据开始</h2>
       <p>拖入 CSV、Excel、JSON 或 Parquet 文件，预览字段后导入。也可以新建空表，或直接编写 SQL。</p>
     </section>}
-    <nav className="studio-overview" aria-label="工作区概览">
+    {!showWelcome && <nav className="studio-overview" aria-label="工作区概览">
       {links.map(({label,scope,value,icon:Icon,tab}) =>
         <button type="button" key={label} aria-label={`${label} ${value ?? '未知'} ${scope}`} onClick={() => onNavigate(tab)}>
           <span><Icon size={15} aria-hidden="true"/>{label}</span>
           <strong>{value?.toLocaleString() ?? '未知'}</strong><small>{scope}</small>
         </button>)}
-    </nav>
+    </nav>}
   </>;
 }

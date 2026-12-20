@@ -1,0 +1,26 @@
+.import-mapping { container-type: inline-size; }
+.import-mapping .mapping-label { display: none; }
+.import-mapping td:nth-child(2) { overflow-wrap: anywhere; }
+.import-mapping input { min-width: 130px; }
+
+@container (max-width: 680px) {
+  .import-mapping table, .import-mapping tbody { display: block; }
+  .import-mapping thead { display: none; }
+  .import-mapping tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    padding: 8px;
+    gap: 6px;
+  }
+  .import-mapping td { padding: 0; min-width: 0; font-size: 12px; }
+  .import-mapping td:first-child { display: none; }
+  .import-mapping td:is(:nth-child(2), :nth-child(3), :last-child) {
+    grid-column: 1 / -1;
+    max-width: none;
+  }
+  .import-mapping td:nth-child(3) { display: flex; align-items: center; }
+  .import-mapping .mapping-label { display: inline; flex: none; margin-right: 6px; color: var(--monokai-fg-muted); }
+  .import-mapping input { min-width: 0; height: 32px; border-color: var(--monokai-border); font-size: 13px; }
+  .import-mapping button { min-height: 30px; }
+}

@@ -8,7 +8,7 @@ import type { SavedQuery, ChartConfig } from '../types';
 import type { AnalysisWorkspaceContext } from '../hooks/store/useAnalysisWorkspace';
 import { activeAnalysisDatabase, dismissAutomaticObject } from './metricAssetStorage';
 
-export type AnalysisRecord = AnalysisWorkspaceContext & { id: string; savedAt: number; note: string };
+export type AnalysisRecord = AnalysisWorkspaceContext & { id: string; savedAt: number; note: string; origin?: 'automatic' | 'user' };
 export type AnalysisObject = { id: string; kind: 'metric' | 'chart' | 'analysis'; name: string; sql: string; chartConfig?: ChartConfig; note?: string; unavailableReason?: string };
 
 export async function deleteAnalysisRecord(id: string, database: string): Promise<void> {

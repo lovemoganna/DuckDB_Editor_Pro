@@ -10,6 +10,7 @@ import { quoteIdent } from './databaseCatalog';
 import { extractTablesFromSql } from './queryVizHint';
 import type { AnalyticalCatalog } from '../types/analyticalCatalog';
 import type { MetricDefinition, MetricPackage, ChartConfig } from '../types';
+import { isAutomaticAnalysis } from './analysisOrigin';
 import type { AnalysisRecord } from './analysisObjects';
 import { ensureExecutiveMetrics } from './executiveMetrics';
 
@@ -189,8 +190,8 @@ export async function refreshDatabaseAnalysis(): Promise<AnalyticalCatalog> {
       const table = model.tables.find(table => metric.id.startsWith(`discovered:${scope.catalog}:${scope.schema}:${table.tableName}:`));
       const note = table ? `数据概况：${table.rowCount} 条记录，${table.columnCount} 个字段。统计口径：${metric.definition}。字段含义、单位与业务用途需确认。` : `指标口径：${metric.definition}。结果实时计算。`;
       const record = records.find(record => record.id === analysisId);
-      if (record && (record.note.startsWith('数据概况：') || record.note.startsWith('自动发现的探索起点'))) record.note = note;
-      if (!record && !dismissals.some(item => item.kind === 'analysis' && item.id === analysisId)) records.push({ id: analysisId, databaseName: scope.catalog, schemaName: scope.schema,
+      if (record && isAutomaticAnalysis(record)) record.note = note;
+      if (!record && !dismissals.some(item => item.kind === 'analysis' && item.id === analysisId)) records.push({ id: analysisId, origin: 'automatic', databaseName: scope.catalog, schemaName: scope.schema,
         title: metric.name, metricId: metric.id, chartId, sourceTables: metric.dependencies, savedAt: Date.now(),
         note });
     }

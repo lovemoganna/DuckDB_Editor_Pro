@@ -126,7 +126,14 @@ body:has(.analysis-home) .workspace-topbar nav[aria-label="业务领域大类"],
 .analysis-home .workspace-home-main .home-context-header { min-height:80px; padding-bottom:20px; gap:16px; }
 .analysis-home .workspace-home-main .home-context-header h1 { margin-bottom:6px; font-size:25px; }
 .workspace-active-path { font:12px/1.6 monospace; color:var(--monokai-fg-muted); overflow-wrap:anywhere; }
-.workspace-brand-mark { width:30px; height:30px; display:flex; align-items:center; justify-content:center; background:var(--monokai-surface); border:1px solid var(--monokai-border); border-radius:6px; color:var(--monokai-fg); }
+/* DuckDB mark from @duckdb/duckdb-wasm/dist/img/duckdb.svg. */
+.workspace-brand-mark {
+  width: 34px;
+  height: 30px;
+  flex: none;
+  background-color: var(--monokai-accent);
+  mask: url('../../layout/duckdb.svg') center / contain no-repeat;
+}
 .workspace-brand-name { color:var(--monokai-fg); font-size:13px; font-weight:600; white-space:nowrap; }
 .workspace-domain-select { appearance:auto; max-width:140px; height:32px; padding:0 8px; font-size:12px; color:var(--monokai-fg-muted); background:var(--monokai-sidebar); border:1px solid var(--monokai-border); border-radius:4px; }
 body:has(.analysis-home) .workspace-global-database,body:has(.analysis-home) .workspace-tools button[aria-label="项目"] { display:none; }
@@ -262,4 +269,45 @@ body:has(.analysis-home) .workspace-navigation [role="tab"][aria-selected="true"
     display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:20px;
   }
   .resume-group:only-child h3 { grid-column:1/-1; }
+}
+
+/* Two rows on phones: brand, domain and tools above the feature tabs. */
+.workspace-topbar[data-compact-home] {
+  display:grid; grid-template-columns:auto minmax(0,1fr) auto;
+  gap:2px 4px; padding:4px 12px;
+}
+.workspace-topbar[data-compact-home] .workspace-navigation { display:contents; }
+.workspace-topbar[data-compact-home] .workspace-navigation > button { min-height:44px; }
+.workspace-topbar[data-compact-home] nav[aria-label="业务领域大类"] {
+  display:block; width:auto; justify-self:end; padding:0;
+}
+.workspace-topbar[data-compact-home] .workspace-domain-select { max-width:100%; min-height:40px; }
+.workspace-topbar[data-compact-home] [role="tablist"] {
+  grid-area:2 / 1 / 3 / -1; width:100%; justify-content:space-between;
+}
+.workspace-topbar[data-compact-home] [role="tab"] { min-height:44px; padding-inline:6px; }
+.workspace-topbar[data-compact-home] .workspace-tools {
+  grid-area:1 / 3; margin:0; padding:0; width:auto; overflow:visible;
+}
+.workspace-topbar[data-compact-home] .workspace-tools > button,
+.workspace-topbar[data-compact-home] .workspace-tools > div > button {
+  min-width:44px; min-height:44px; justify-content:center;
+}
+.compact-home-tools { width:min(264px,calc(100vw - 24px)); max-height:calc(100dvh - 64px); overflow-y:auto; }
+.compact-home-tools > :is(button,a) {
+  display:flex; align-items:center; gap:10px; width:100%; min-height:44px;
+  padding:8px 16px; text-align:left; font-size:14px; color:var(--monokai-fg) !important;
+}
+.compact-home-tools > :is(button,a):is(:hover,:focus-visible) { background:var(--monokai-hover); }
+@media (max-width: 365px) {
+  .workspace-topbar[data-compact-home] .workspace-brand-name { display:none; }
+  .workspace-topbar[data-compact-home] [role="tab"] { min-width:44px; }
+  .workspace-topbar[data-compact-home] [role="tab"] > span:first-child,
+  .studio-actions button svg { display:none; }
+  .studio-actions button { flex:1 0 auto; }
+  .analysis-home .workspace-home-main > .home-context-header { gap:4px; }
+  .workspace-home-main .workspace-heading { gap:6px; }
+}
+@media (max-width: 640px) {
+  .studio-actions button, .studio-board-toggle, .studio-storage button { min-height:44px; }
 }

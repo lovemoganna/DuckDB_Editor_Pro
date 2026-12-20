@@ -151,7 +151,7 @@ describe('Analysis Home (DataIdeMissionControl)', () => {
     expect(onOpenImport).toHaveBeenCalledTimes(1);
   });
 
-  it('hides insight strip when healthy and shows it when errors exist', async () => {
+  it('omits zero counters on first use and links to recorded failures', async () => {
     const onNavigate = vi.fn();
     const onOpenImport = vi.fn();
     const { rerender } = render(
@@ -168,6 +168,7 @@ describe('Analysis Home (DataIdeMissionControl)', () => {
     );
     expect(screen.queryByText(/发现 .* 项异常/)).toBeNull();
     expect(await screen.findByRole('heading', {name: '从数据开始'})).toBeTruthy();
+    expect(screen.queryByRole('navigation', {name:'工作区概览'})).toBeNull();
     fireEvent.click(screen.getByRole('button', {name: '导入数据', exact:true}));
     expect(onOpenImport).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', {name: '新建查询', exact:true}));

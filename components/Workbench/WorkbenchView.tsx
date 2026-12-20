@@ -194,6 +194,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           const cleanTabs = workspace.tabs.map((tab) => ({ ...tab, schemaName:tab.schemaName||workspace?.schemaName, result: null }));
           setTabs(cleanTabs);
           setActiveTabId(cleanTabs.some((tab) => tab.id === workspace!.activeTabId) ? workspace.activeTabId : cleanTabs[0].id);
+        } else if (useAppStore.getState().pendingNewQuery) {
+          // The untouched bootstrap tab already satisfies the first home request.
+          useAppStore.getState().setPendingNewQuery(false);
         }
         setLoadedCatalog(activeCatalog);
       })
@@ -634,11 +637,13 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   useEffect(() => {
     if (loadedCatalog === activeCatalog && pendingSql && pendingSql.trim()) {
       const sqlToInject = pendingSql;
+      const preview = /^SELECT \* FROM "((?:[^"]|"")+)" LIMIT 100;$/.exec(sqlToInject);
+      const title = preview ? `${preview[1].replace(/""/g, '"')} · 前 100 行` : '载入的查询';
       const openForAi = Boolean(useAppStore.getState().pendingAiPanel);
       const openForChart = Boolean(useAppStore.getState().pendingChartConfig);
       handleAddTab(
         sqlToInject,
-        openForChart ? '可视化查询' : openForAi ? '待解释查询' : '注入查询',
+        openForChart ? '可视化查询' : openForAi ? '待解释查询' : title,
         !openForAi && useAppStore.getState().pendingSqlAutoRun,
       );
       setPendingSql('');

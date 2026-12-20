@@ -1,5 +1,9 @@
 .workspace-resource-sidebar .workspace-resource-search { margin-bottom: 12px; }
 .workspace-resource-sidebar .workspace-resource-search input { font-size: 12px; }
+.workspace-resource-search input::placeholder {
+  color: var(--monokai-fg-muted);
+  opacity: 1;
+}
 .workspace-schema-options { overflow-y: auto; max-height: 22vh; }
 .workspace-schema-tree svg { flex-shrink: 0; }
 .workspace-current-schema,

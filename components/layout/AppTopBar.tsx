@@ -3,6 +3,7 @@ import { APP_BUILD_ID } from '../../services/buildInfo';
 import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import {
   Plus,
+  Ellipsis,
   Keyboard,
   Info,
   ExternalLink,
@@ -460,6 +461,24 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
   const [selectedDomainId, setSelectedDomainId] = useState<string>('core');
   const [showDbDropdown, setShowDbDropdown] = useState(false);
   const [showHelpDropdown, setShowHelpDropdown] = useState(false);
+  const [narrow, setNarrow] = useState(() => window.innerWidth <= 640);
+  const compactHome = narrow && activeTab === Tab.DASHBOARD;
+  useEffect(() => {
+    const resize = () => setNarrow(window.innerWidth <= 640);
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
+  const themeLabel = theme === 'dark' ? '切换为浅色模式' : '切换为深色模式';
+  const toggleTheme = () => {
+    setTheme(theme === 'dark' ? 'light' : 'dark');
+    setShowHelpDropdown(false);
+    if (compactHome) helpDropdownRef.current?.querySelector('button')?.focus();
+  };
+  const openSettings = () => { setShowHelpDropdown(false); setShowSettingsModal(true); };
+  const openSearch = () => {
+    setShowHelpDropdown(false);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }));
+  };
   const [internalContexts, setInternalContexts] = useState<AnalysisContextOption[]>([]);
   const [switchingContext, setSwitchingContext] = useState(false);
 
@@ -642,6 +661,7 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
     <header
       ref={topBarRef}
       aria-label="全局工作区顶栏"
+      data-compact-home={compactHome || undefined}
       className="workspace-topbar flex max-sm:flex-wrap max-sm:gap-y-1 h-12 w-full items-center justify-between px-4 shrink-0 select-none z-50"
       style={{
         background: 'linear-gradient(180deg, var(--monokai-sidebar) 0%, var(--monokai-sidebar) 100%)',
@@ -663,7 +683,7 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
           title="返回首页仪表盘"
           aria-label="DuckDB Studio · 返回首页仪表盘"
         >
-          <div className="workspace-brand-mark"><DatabasePhosphor size={20} weight="regular" aria-hidden="true"/></div>
+          <span className="workspace-brand-mark" aria-hidden="true" />
           <span className="workspace-brand-name">DuckDB Studio</span>
         </button>
 
@@ -948,15 +968,8 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
           />
         )}
 
-        {/* Search Button */}
-        <ToolButton
-          icon={<MagnifyingGlassPhosphor size={15} />}
-          label="⌘K"
-          onClick={() => {
-            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }));
-          }}
-          showText={false}
-        />
+        {!compactHome && <ToolButton icon={<MagnifyingGlassPhosphor size={15} />}
+          label="搜索命令和数据表" onClick={openSearch} showText={false} />}
 
         {/* Help Dropdown */}
         <div ref={helpDropdownRef} className="relative">
@@ -973,13 +986,19 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
               background: showHelpDropdown ? 'color-mix(in srgb, var(--monokai-fg) 8%, transparent)' : 'transparent',
               color: showHelpDropdown ? 'var(--monokai-fg)' : DESIGN.chrome.textMuted,
             }}
-            title="帮助与快捷键"
+            title={compactHome ? '更多工具' : '帮助与快捷键'}
+            aria-label={compactHome ? '更多工具' : '帮助与快捷键'}
           >
-            <QuestionPhosphor size={16} weight="regular" />
+            {compactHome ? <Ellipsis size={20} /> : <QuestionPhosphor size={16} weight="regular" />}
           </button>
 
           {showHelpDropdown && (
-            <DropdownPanel align="right">
+            <DropdownPanel align="right" className={compactHome ? 'compact-home-tools' : ''}>
+              {compactHome && <>
+                <button type="button" onClick={openSearch}><MagnifyingGlassPhosphor size={16} />搜索命令和数据表</button>
+                <button type="button" onClick={toggleTheme}>{theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}{themeLabel}</button>
+                <button type="button" onClick={openSettings}><GearPhosphor size={16} />AI 模型设置</button>
+              </>}
               <button
                 type="button"
                 onClick={() => {
@@ -1028,14 +1047,12 @@ export const AppTopBar: React.FC<AppTopBarProps> = ({
           )}
         </div>
 
-        <ToolButton icon={theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />} label={theme === 'dark' ? '切换为浅色模式' : '切换为深色模式'} onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} showText={false} />
-        {/* Settings */}
-        <ToolButton
-          icon={<GearPhosphor size={15} />}
-          label="AI 模型设置"
-          onClick={() => { closeMenus(); setShowSettingsModal(true); }}
-          showText={false}
-        />
+        {!compactHome && <>
+          <ToolButton icon={theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+            label={themeLabel} onClick={toggleTheme} showText={false} />
+          <ToolButton icon={<GearPhosphor size={15} />} label="AI 模型设置"
+            onClick={() => { closeMenus(); openSettings(); }} showText={false} />
+        </>}
       </div>
     </header>
   );
