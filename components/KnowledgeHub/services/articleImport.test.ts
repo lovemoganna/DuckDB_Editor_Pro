@@ -13,6 +13,12 @@ it('keeps one SQL block per WeChat pre and preserves line breaks',()=>{
   expect(note.content).not.toContain('alert');
   expect(extractSqlBlocksFromMarkdown(note.content)).toEqual(['SELECT 1\nWHERE 1 < 2;','SELECT\n  2;']);
 });
+it('never treats SQL quoted in a Markdown example as a runnable lesson',()=>{
+  const html = '<article class="article-container"><pre class="src src-markdown">\x60\x60\x60sql\nSELECT 0;\n\x60\x60\x60</pre><pre class="src src-duckdb">SELECT 1;</pre></article>';
+  const note = parseArticle(html,lessonUrl('pages/nested.html'),'note');
+  expect(extractSqlBlocksFromMarkdown(note.content)).toEqual(['SELECT 1;']);
+});
+
 it('rejects challenges and foreign destinations',()=>{
   expect(()=>parseArticle('<title>环境异常</title>')).toThrow();
   expect(()=>wechatUrl('https://mp.weixin.qq.com.example.org/s/test')).toThrow();

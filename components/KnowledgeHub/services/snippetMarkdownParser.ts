@@ -565,12 +565,26 @@ function cleanYamlValue(val: string): any {
  */
 export function extractSqlBlocksFromMarkdown(markdown: string): string[] {
   if (!markdown) return [];
-  const regex = /```(?:sql|duckdb)\b([\s\S]*?)```/gi;
+  // Track all fenced blocks: a Markdown example can itself contain SQL fences.
   const blocks: string[] = [];
-  let match;
-  while ((match = regex.exec(markdown)) !== null) {
-    const code = match[1].trim();
-    if (code) blocks.push(code);
+  const lines = markdown.split(/\r?\n/);
+  let fence = '';
+  let first = 0;
+  let sql = false;
+  for (let i=0; i<lines.length; i++) {
+    const marker = lines[i].match(/^ {0,3}(\x60{3,}|~{3,})(.*)$/);
+    if (!marker) continue;
+    if (!fence) {
+      fence = marker[1];
+      first = i+1;
+      sql = /^(sql|duckdb)(?:\s|$)/i.test(marker[2].trim());
+    } else if (marker[1].startsWith(fence) && !marker[2].trim()) {
+      if (sql) {
+        const code = lines.slice(first,i).join('\n').trim();
+        if (code) blocks.push(code);
+      }
+      fence = '';
+    }
   }
   return blocks;
 }
